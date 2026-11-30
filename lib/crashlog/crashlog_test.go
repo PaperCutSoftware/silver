@@ -1,9 +1,8 @@
-package logging
+package crashlog
 
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -16,7 +15,7 @@ import (
 )
 
 // crashTempDir returns a temporary directory removed on a best-effort basis.
-// SetupCrashOutput may keep the crash log open, which would make t.TempDir's
+// setup may keep the crash log open, which would make t.TempDir's
 // cleanup fail on Windows.
 func crashTempDir(t *testing.T) string {
 	t.Helper()
@@ -57,22 +56,20 @@ type ownerCall struct {
 	owner  string
 }
 
-// stubOwner replaces changeOwnerOfFileFunc for the duration of the test.
 func stubOwner(t *testing.T, ret error) *ownerCall {
 	t.Helper()
 	oc := &ownerCall{}
-	old := changeOwnerOfFileFunc
-	changeOwnerOfFileFunc = func(name, owner string) error {
+	old := changeOwnerFunc
+	changeOwnerFunc = func(name, owner string) error {
 		oc.called = true
 		oc.name = name
 		oc.owner = owner
 		return ret
 	}
-	t.Cleanup(func() { changeOwnerOfFileFunc = old })
+	t.Cleanup(func() { changeOwnerFunc = old })
 	return oc
 }
 
-// absent marks a file expected not to exist in checkCrashFiles.
 const absent = "\x00absent"
 
 // blockRotation makes renaming path.1 onto path.2 fail by placing a non-empty
@@ -90,8 +87,6 @@ func blockRotation(t *testing.T, path, backup1 string) {
 	}
 }
 
-// checkCrashFiles compares path+suffix contents with want; absent means the
-// file must not exist.
 func checkCrashFiles(t *testing.T, path string, want map[string]string) {
 	t.Helper()
 	for suffix, w := range want {
@@ -112,10 +107,9 @@ func checkCrashFiles(t *testing.T, path string, want map[string]string) {
 	}
 }
 
-// crashMTime is a fixed modification time given to crash log fixtures.
+// a fixed modification time given to crash log fixtures.
 var crashMTime = time.Date(2024, time.March, 4, 5, 6, 7, 0, time.Local)
 
-// setCrashMTime sets the modification time of name to crashMTime.
 func setCrashMTime(t *testing.T, name string) {
 	t.Helper()
 	if err := os.Chtimes(name, crashMTime, crashMTime); err != nil {
@@ -131,7 +125,7 @@ func skipIfPermsIgnored(t *testing.T) {
 	}
 }
 
-// testVersion is the build version passed to SetupCrashOutput by these tests.
+// testVersion is the build version passed to setup by these tests.
 const testVersion = "1.2.3-test"
 
 var startHeaderRe = regexp.MustCompile(`^\n--- Silver started at ([^\n]+) \(pid (\d+), version ([^\n]*)\) ---\n$`)
@@ -167,7 +161,7 @@ func checkHeaderAppended(t *testing.T, name, got, prefix string, after, before t
 	}
 }
 
-func TestSetupCrashOutput(t *testing.T) {
+func TestSetup(t *testing.T) {
 	full := strings.Repeat("x", crashLogMaxSize)
 	crash := "panic: boom\n\ngoroutine 1 [running]:\nmain.main()\n"
 	fullCrash := "panic: boom\n" + strings.Repeat("x", crashLogMaxSize-len("panic: boom\n")-1) + "\n"
@@ -320,7 +314,7 @@ func TestSetupCrashOutput(t *testing.T) {
 
 			var buf bytes.Buffer
 			start := time.Now()
-			SetupCrashOutput(path, tc.owner, testVersion, log.New(&buf, "", 0))
+			setup(path, tc.owner, testVersion, log.New(&buf, "", 0))
 			end := time.Now()
 			out := buf.String()
 
@@ -591,57 +585,5 @@ func TestRotateCrashLog(t *testing.T) {
 			}
 			checkCrashFiles(t, path, tc.want)
 		})
-	}
-}
-
-func TestSetupCrashOutput_FlushesFileLoggers(t *testing.T) {
-	stubRedirect(t, nil)
-	dir := crashTempDir(t)
-	path := filepath.Join(dir, "crash.log")
-	logPath := filepath.Join(dir, "service.log")
-
-	logger := NewFileLogger(logPath, "", "")
-	t.Cleanup(CloseAllOpenFileLoggers)
-
-	SetupCrashOutput(path, "", testVersion, logger)
-
-	// Read immediately, without closing the logger or waiting for a timed flush.
-	got, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	if !strings.Contains(string(got), "Crash output enabled: "+path) {
-		t.Errorf("expected enabled message flushed to %s, got %q", logPath, string(got))
-	}
-}
-
-func TestFlushAllOpenFileLoggers(t *testing.T) {
-	dir := crashTempDir(t)
-	paths := []string{
-		filepath.Join(dir, "a.log"),
-		filepath.Join(dir, "b.log"),
-	}
-	loggers := []*log.Logger{
-		NewFileLogger(paths[0], "", ""),
-		NewFileLoggerWithMaxSize(paths[1], "", 1024*1024, 2, ""),
-	}
-	t.Cleanup(CloseAllOpenFileLoggers)
-
-	// The second round checks the loggers are still usable after a flush.
-	for _, round := range []string{"first", "second"} {
-		for i, l := range loggers {
-			l.Printf("%s-message-%d", round, i)
-		}
-		FlushAllOpenFileLoggers()
-
-		for i, p := range paths {
-			got, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatalf("ReadFile %s: %v", p, err)
-			}
-			if want := fmt.Sprintf("%s-message-%d", round, i); !strings.Contains(string(got), want) {
-				t.Errorf("expected %q flushed to %s, got %q", want, p, string(got))
-			}
-		}
 	}
 }

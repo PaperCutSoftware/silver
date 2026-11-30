@@ -1,7 +1,7 @@
 //go:build !windows
 // +build !windows
 
-package logging
+package crashlog
 
 import (
 	"strings"
@@ -10,7 +10,9 @@ import (
 )
 
 func init() {
-	// Close fd 2 so the crash log is itself opened as fd 2.
+	// Simulate a service supervisor launching without standard error, verifying
+	// crash capture still initializes when the crash log is allocated directly
+	// to the standard error slot.
 	helperPreSetup["closed-stderr"] = func() { syscall.Close(2) }
 }
 
