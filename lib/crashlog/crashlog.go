@@ -4,7 +4,12 @@
 // Use of this source code is governed by an MIT or GPL Version 2 license.
 // See the project's LICENSE file for more information.
 
-package logging
+// Package crashlog records unhandled panics and fatal runtime crashes to a
+// dedicated log file so background services do not disappear silently.
+//
+// Importing this package initializes standard descriptor guards on Unix to
+// protect against runtime descriptor conflicts.
+package crashlog
 
 import (
 	"errors"
@@ -31,15 +36,51 @@ var goroutineHeaderRe = regexp.MustCompile(`^goroutine \d+ \[`)
 // redirectStderr points the process's stderr at the crash log; mockable for tests.
 var redirectStderr = redirectStderrImpl
 
-// stderrFile keeps the crash log alive when it was opened as fd 2, so its
-// finalizer never closes stderr.
+// changeOwnerFunc sets the crash log's owner; mockable for tests.
+var changeOwnerFunc = changeOwner
+
+// setupFunc is the crash capture setup run by Start; mockable for tests.
+var setupFunc = setup
+
+// stdFdsMissing records whether any of fds 0-2 was closed at startup.
+var stdFdsMissing = reserveStdFds()
+
+// Options configures crash capture for the service.
+type Options struct {
+	// Crash log destination. An empty path disables crash logging.
+	Path string
+	// The OS account which should own the crash log file.
+	Owner string
+	// The version of Silver, written into the crash log session headers.
+	Version string
+	// If the service already writes it's logs to stderr, then we should
+	// disable Crash logging, to avoid mixing the two.
+	StderrInUse bool
+}
+
+// Enable crash logging and rotation for Silver
+func Start(opts Options, logger *log.Logger) {
+	if opts.Path == "" {
+		return
+	}
+	if opts.StderrInUse {
+		logger.Printf(`WARNING: CrashLogFile is ignored because LogFile is "os.stdout". The two settings can't be used together.`)
+		return
+	}
+
+	if stdFdsMissing {
+		logger.Printf("WARNING: CrashLogFile is ignored because standard input, output or error was closed when Silver started.")
+		return
+	}
+	setupFunc(opts.Path, opts.Owner, opts.Version, logger)
+}
+
+// handle to prevent GC from collecting
 var stderrFile *os.File
 
-// SetupCrashOutput rotates path, reports a previous run that ended early, writes
-// a start header, then sends unhandled panics and fatal runtime errors to path.
-func SetupCrashOutput(path, owner, version string, logger *log.Logger) {
-	defer FlushAllOpenFileLoggers()
+func setup(path, owner, version string, logger *log.Logger) {
 	previousLog := path
+	// rotate on start
 	if rotated, err := rotateCrashLog(path, crashLogMaxSize, crashLogMaxBackups); err != nil {
 		logger.Printf("WARNING: Unable to rotate crash log %s: %v", path, err)
 	} else if rotated {
@@ -49,8 +90,8 @@ func SetupCrashOutput(path, owner, version string, logger *log.Logger) {
 	enableCrashOutput(path, owner, version, logger)
 }
 
-// rotateCrashLog shifts path to path.1, path.1 to path.2 and so on up to
-// maxBackups once path reaches maxSize bytes.
+// rotateCrashLog shifts path to path.1, path.1 to path.2 and so on, if
+// maxSize is reached
 func rotateCrashLog(path string, maxSize int64, maxBackups int) (rotated bool, err error) {
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -69,7 +110,8 @@ func rotateCrashLog(path string, maxSize int64, maxBackups int) (rotated bool, e
 			from = fmt.Sprintf("%s.%d", path, i-1)
 		}
 		to := fmt.Sprintf("%s.%d", path, i)
-		// Stop at the first failure so a later rename can't overwrite a backup
+		// Stop rotation on the first failure to prevent existing crash logs
+		// from being overwritten.
 		if err := os.Rename(from, to); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return false, err
 		}
@@ -83,8 +125,8 @@ func enableCrashOutput(path, owner, version string, logger *log.Logger) {
 		logger.Printf("WARNING: Unable to open crash log %s: %v", path, err)
 		return
 	}
-	// The redirect duplicates the descriptor, unless f already is stderr.
 	if f.Fd() == 2 {
+		// if stderr was directly assigned, keep the reference to prevent GC
 		stderrFile = f
 	} else {
 		defer f.Close()
@@ -93,7 +135,7 @@ func enableCrashOutput(path, owner, version string, logger *log.Logger) {
 		logger.Printf("WARNING: Unable to write start marker to crash log %s: %v", path, err)
 	}
 	if owner != "" {
-		if err := changeOwnerOfFileFunc(path, owner); err != nil {
+		if err := changeOwnerFunc(path, owner); err != nil {
 			logger.Printf("WARNING: Unable to set owner of crash log %s: %v", path, err)
 		}
 	}
@@ -106,7 +148,6 @@ func enableCrashOutput(path, owner, version string, logger *log.Logger) {
 	logger.Printf("Crash output enabled: %s", path)
 }
 
-// reportEarlyTermination logs a notice if the run that last wrote path ended early.
 func reportEarlyTermination(path string, logger *log.Logger) {
 	crashed, crashTime, err := previousRunCrashed(path)
 	if err != nil {
@@ -119,8 +160,7 @@ func reportEarlyTermination(path string, logger *log.Logger) {
 	logger.Printf("INFO: Silver terminated early during a previous run. See %s (last written %s).", path, crashTime.Format(time.RFC3339))
 }
 
-// previousRunCrashed reports whether a crash line follows the last start
-// header within the final crashLogMaxSize bytes of path.
+// previousRunCrashed reports whether a crash occurred since the last start
 func previousRunCrashed(path string) (crashed bool, crashTime time.Time, err error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -135,8 +175,8 @@ func previousRunCrashed(path string) (crashed bool, crashTime time.Time, err err
 	if err != nil {
 		return false, time.Time{}, err
 	}
-	// Windows reports directories as size 0
-	// return an error rather than short-circuiting and assuming an empty file
+	// Ensure the path is a regular file.
+	// Windows can report directories as Size 0, which will fall through below.
 	if !info.Mode().IsRegular() {
 		return false, time.Time{}, fmt.Errorf("%s is not a regular file", path)
 	}
@@ -158,7 +198,8 @@ func previousRunCrashed(path string) (crashed bool, crashTime time.Time, err err
 
 	lines := strings.Split(string(buf[:n]), "\n")
 	if offset > 0 {
-		// The window starts mid-file, so its first line is partial.
+		// Discard the leading fragment from a mid-file read so crash pattern
+		// matching evaluates only complete log lines.
 		lines = lines[1:]
 	}
 	if !crashAfterLastStartHeader(lines) {
@@ -167,8 +208,6 @@ func previousRunCrashed(path string) (crashed bool, crashTime time.Time, err err
 	return true, info.ModTime(), nil
 }
 
-// crashAfterLastStartHeader reports whether any crash line follows the last
-// start header in lines, or appears anywhere when there is no header.
 func crashAfterLastStartHeader(lines []string) bool {
 	crashed := false
 	for _, line := range lines {
@@ -193,7 +232,6 @@ func isCrashLine(line string) bool {
 		goroutineHeaderRe.MatchString(line)
 }
 
-// startMarker returns the header appended to the crash log on every start.
 func startMarker(now time.Time, pid int, version string) string {
 	return "\n" + startHeaderPrefix + now.Format(time.RFC3339) + " (pid " + strconv.Itoa(pid) + ", version " + version + ")" + startHeaderSuffix + "\n"
 }

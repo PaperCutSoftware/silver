@@ -1,7 +1,7 @@
 //go:build !windows
 // +build !windows
 
-package logging
+package crashlog
 
 import (
 	"os"
@@ -9,9 +9,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// redirectStderrImpl routes standard error output to the crash file descriptor.
 func redirectStderrImpl(f *os.File) error {
 	fd := int(f.Fd())
-	// Already stderr. Dup2(2, 2) is avoided as Linux arm64 implements it via dup3, which rejects equal fds.
+	// Skip redirection if standard error is already mapped to the target crash file.
 	if fd == 2 {
 		return nil
 	}

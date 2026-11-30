@@ -1,4 +1,4 @@
-package logging
+package crashlog
 
 import (
 	"bytes"
@@ -18,8 +18,9 @@ import (
 // crashLogPathEnv carries the crash log path into the helper subprocess.
 const crashLogPathEnv = "SILVER_CRASH_LOG"
 
-// helperPreSetup maps a helper mode to an action run before SetupCrashOutput.
-// Platform-specific test files register extra modes in init().
+// helperPreSetup registers platform-specific environment hooks executed before
+// crash capture begins, allowing tests to simulate degraded launch states such
+// as pre-closed standard streams.
 var helperPreSetup = map[string]func(){}
 
 // TestHelperCrash is not a real test: it is the body of the crash subprocess.
@@ -36,7 +37,7 @@ func TestHelperCrash(t *testing.T) {
 
 	// Log to stdout: after the redirect, os.Stderr writes land in the crash log on Unix.
 	logger := log.New(os.Stdout, "", 0)
-	SetupCrashOutput(path, "", testVersion, logger)
+	setup(path, "", testVersion, logger)
 
 	switch mode {
 	case "panic", "closed-stderr":
@@ -153,9 +154,7 @@ func TestCrashOutput_CleanExitWritesOnlyStartHeader(t *testing.T) {
 	}
 }
 
-// Three runs against one crash log: a panic, then two clean starts. Only the
-// first clean start reports the early termination, and each start appends
-// exactly one start header.
+// Test three runs against a single crash log.
 func TestCrashOutput_EarlyTerminationReportedOnce(t *testing.T) {
 	path := filepath.Join(crashTempDir(t), "crash.log")
 	const info = "INFO: Silver terminated early during a previous run."

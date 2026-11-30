@@ -1,7 +1,7 @@
 //go:build windows
 // +build windows
 
-package logging
+package crashlog
 
 import (
 	"os"
