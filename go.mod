@@ -12,4 +12,4 @@ require (
 
 require github.com/stretchr/testify v1.8.2 // indirect
 
-replace github.com/kardianos/service => github.com/PaperCutSoftware/kardianos-service v1.3.1-0.20261127065736-5ffe803bc9c6
+replace github.com/kardianos/service => github.com/PaperCutSoftware/kardianos-service v1.3.1-0.20261201012236-154ba0fe8cfb

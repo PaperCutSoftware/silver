@@ -1,5 +1,5 @@
-github.com/PaperCutSoftware/kardianos-service v1.3.1-0.20261127065736-5ffe803bc9c6 h1:ffVET5o5z9aqi18yyD6hjBO7DunzVqin/syCSFGu0Lc=
-github.com/PaperCutSoftware/kardianos-service v1.3.1-0.20261127065736-5ffe803bc9c6/go.mod h1:sqgOaTMteAv2m46KZmGMXmeObSUkKq2FLt7Rz6XhqXM=
+github.com/PaperCutSoftware/kardianos-service v1.3.1-0.20261201012236-154ba0fe8cfb h1:hu7nEa5misYSsGnEtmzVhXvx1LW9gMnGsoShkfHy61k=
+github.com/PaperCutSoftware/kardianos-service v1.3.1-0.20261201012236-154ba0fe8cfb/go.mod h1:sqgOaTMteAv2m46KZmGMXmeObSUkKq2FLt7Rz6XhqXM=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
