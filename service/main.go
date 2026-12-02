@@ -298,12 +298,8 @@ func (o *osService) Start(s service.Service) error {
 	}
 
 	reloadFile := o.ctx.conf.ServiceConfig.ReloadFile
-	passive := isAllUsersService(o.ctx.conf)
-	reload := newReloadSignal(reloadFile, passive)
-	mode := "active"
-	if passive {
-		mode = "passive"
-	}
+	mode := reloadModeFor(o.ctx.conf)
+	reload := newReloadSignal(reloadFile, mode)
 	o.ctx.logger.Printf("Watching reload file '%s' in %s mode.", reloadFile, mode)
 
 	doStart(o.ctx)
@@ -370,12 +366,22 @@ func doStop(ctx *context) {
 	ctx.runningGroup.Wait()
 }
 
+// reloadModeFor selects the reload coordination strategy appropriate for the service configuration.
+// Multi-user (AllUsers) services observe broadcast signals across shared sessions,
+// while standard services consume signals exclusively.
+func reloadModeFor(conf *config.Config) config.ReloadMode {
+	if isAllUsersService(conf) {
+		return config.ReloadObserve
+	}
+	return config.ReloadConsume
+}
+
 // isAllUsersService is a placeholder until Silver has a ServiceLevel setting.
 func isAllUsersService(conf *config.Config) bool {
 	return false
 }
 
-func watchForReload(ctx *context, reload *reloadSignal) {
+func watchForReload(ctx *context, reload reloadSignal) {
 	for {
 		// FIXME: File system notification rather than polling?
 		time.Sleep(defaultRefreshPoll)

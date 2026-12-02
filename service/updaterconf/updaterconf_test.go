@@ -201,15 +201,15 @@ func TestCreateArgs(t *testing.T) {
 	}
 }
 
-// --- passive reload ------------------------------------------------------------
+// --- observe reload ------------------------------------------------------------
 
-// passiveFixture creates a silver dir holding an auto-update-enabled config.
-func passiveFixture(t *testing.T) (silverDir, confPath, reloadPath string) {
+// observeFixture creates a silver dir holding an auto-update-enabled config.
+func observeFixture(t *testing.T) (silverDir, confPath, reloadPath string) {
 	t.Helper()
 	silverDir = t.TempDir()
 	confPath = filepath.Join(silverDir, "silver.conf")
 	conf := `{
-	"ServiceDescription": {"DisplayName": "Passive Service"},
+	"ServiceDescription": {"DisplayName": "Observe Service"},
 	"Services": [{"Path": "simple-server.exe"}],
 	"StartupTasks": [{"Path": "my-updater.exe", "Args": ["https://example.invalid/check"]}]
 }`
@@ -238,12 +238,13 @@ func TestCreate_ReloadFileHandlingByMode(t *testing.T) {
 		opts     []updaterconf.CreateOption
 		wantKept bool
 	}{
-		{name: "active deletes stale .reload", wantKept: false},
-		{name: "passive keeps .reload", opts: []updaterconf.CreateOption{updaterconf.PassiveReload()}, wantKept: true},
+		{name: "consume (default) deletes stale .reload", wantKept: false},
+		{name: "consume deletes stale .reload", opts: []updaterconf.CreateOption{updaterconf.WithReloadMode(config.ReloadConsume)}, wantKept: false},
+		{name: "observe keeps .reload", opts: []updaterconf.CreateOption{updaterconf.WithReloadMode(config.ReloadObserve)}, wantKept: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, conf, reload := passiveFixture(t)
+			dir, conf, reload := observeFixture(t)
 			writeReload(t, reload, time.Hour)
 			if _, err := updaterconf.Create(dir, conf, "my-updater", tc.opts...); err != nil {
 				t.Fatalf("Create() = %v", err)
@@ -255,7 +256,7 @@ func TestCreate_ReloadFileHandlingByMode(t *testing.T) {
 	}
 }
 
-func TestIsReloading_Passive(t *testing.T) {
+func TestIsReloading_Observe(t *testing.T) {
 	cases := []struct {
 		name      string
 		noFile    bool
@@ -269,11 +270,11 @@ func TestIsReloading_Passive(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, conf, reload := passiveFixture(t)
+			dir, conf, reload := observeFixture(t)
 			if !tc.noFile {
 				writeReload(t, reload, tc.reloadAge)
 			}
-			u, err := updaterconf.Create(dir, conf, "my-updater", updaterconf.PassiveReload())
+			u, err := updaterconf.Create(dir, conf, "my-updater", updaterconf.WithReloadMode(config.ReloadObserve))
 			if err != nil {
 				t.Fatalf("Create() = %v", err)
 			}
@@ -284,12 +285,12 @@ func TestIsReloading_Passive(t *testing.T) {
 	}
 }
 
-// With a .reload left over from an earlier update, passive toggles must work
-// and must signal a reload by moving the file's mtime.
-func TestToggleAutoUpdates_PassiveWithLeftoverReload(t *testing.T) {
-	dir, conf, reload := passiveFixture(t)
+// Verifies that updating service configuration in observe mode successfully signals
+// a reload, even when a previous update signal is already present.
+func TestToggleAutoUpdates_ObserveWithLeftoverReload(t *testing.T) {
+	dir, conf, reload := observeFixture(t)
 	writeReload(t, reload, time.Hour)
-	u, err := updaterconf.Create(dir, conf, "my-updater", updaterconf.PassiveReload())
+	u, err := updaterconf.Create(dir, conf, "my-updater", updaterconf.WithReloadMode(config.ReloadObserve))
 	if err != nil {
 		t.Fatalf("Create() = %v", err)
 	}

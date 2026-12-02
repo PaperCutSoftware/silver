@@ -20,9 +20,9 @@ var (
 	mtime0 = time.Date(2023, 6, 1, 9, 0, 0, 0, time.UTC) // older than mtime1
 )
 
-func TestReloadSignal_ActiveConsumesFile(t *testing.T) {
+func TestReloadSignal_ConsumeDeletesFile(t *testing.T) {
 	_, path := reloadPath(t)
-	r := newReloadSignal(path, false)
+	r := newReloadSignal(path, config.ReloadConsume)
 
 	touch := func() {
 		t.Helper()
@@ -149,26 +149,26 @@ func assertSnapshotsEqual(t *testing.T, before, after dirSnapshot) {
 	}
 }
 
-// passivePoller polls a passive reloadSignal and asserts that each poll
-// returns the expected value and leaves the directory untouched.
-type passivePoller struct {
+// observePoller simulates a service instance in observe mode, verifying that reloads
+// are detected without disrupting signals intended for other instances.
+type observePoller struct {
 	t    *testing.T
-	r    *reloadSignal
+	r    reloadSignal
 	dir  string
 	path string
 }
 
-func newPassivePoller(t *testing.T) (*passivePoller, string) {
+func newObservePoller(t *testing.T) (*observePoller, string) {
 	t.Helper()
 	dir, path := reloadPath(t)
-	return &passivePoller{t: t, dir: dir, path: path}, path
+	return &observePoller{t: t, dir: dir, path: path}, path
 }
 
-func (p *passivePoller) start() {
+func (p *observePoller) start() {
 	p.t.Helper()
 	existed := fileExists(p.t, p.path)
 	before := snapshotDir(p.t, p.dir)
-	p.r = newReloadSignal(p.path, true)
+	p.r = newReloadSignal(p.path, config.ReloadObserve)
 	if p.r == nil {
 		p.t.Fatal("newReloadSignal returned nil")
 	}
@@ -178,7 +178,7 @@ func (p *passivePoller) start() {
 	}
 }
 
-func (p *passivePoller) poll(want bool) {
+func (p *observePoller) poll(want bool) {
 	p.t.Helper()
 	existed := fileExists(p.t, p.path)
 	before := snapshotDir(p.t, p.dir)
@@ -186,7 +186,7 @@ func (p *passivePoller) poll(want bool) {
 		p.t.Fatalf("Poll() = %v, want %v", got, want)
 	}
 	if got := fileExists(p.t, p.path); got != existed {
-		p.t.Fatalf("Poll() changed file existence in passive mode: %v -> %v", existed, got)
+		p.t.Fatalf("Poll() changed file existence in observe mode: %v -> %v", existed, got)
 	}
 	assertSnapshotsEqual(p.t, before, snapshotDir(p.t, p.dir))
 }
@@ -221,9 +221,9 @@ func lockDir(t *testing.T, dir string, mode os.FileMode) (unlock func()) {
 	return unlock
 }
 
-// --- passive mode: no change ----------------------------------------------
+// --- observe mode: no change ----------------------------------------------
 
-func TestReloadSignal_PassiveNoChangeStaysFalse(t *testing.T) {
+func TestReloadSignal_ObserveNoChangeStaysFalse(t *testing.T) {
 	cases := []struct {
 		name     string
 		withFile bool
@@ -233,7 +233,7 @@ func TestReloadSignal_PassiveNoChangeStaysFalse(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p, path := newPassivePoller(t)
+			p, path := newObservePoller(t)
 			if tc.withFile {
 				writeReloadFile(t, path, mtime1)
 			}
@@ -244,25 +244,25 @@ func TestReloadSignal_PassiveNoChangeStaysFalse(t *testing.T) {
 			}
 			if got := fileExists(t, path); got != tc.withFile {
 				if tc.withFile {
-					t.Fatal("passive Poll() removed the reload file")
+					t.Fatal("observe Poll() removed the reload file")
 				}
-				t.Fatal("passive Poll() created the reload file")
+				t.Fatal("observe Poll() created the reload file")
 			}
 		})
 	}
 }
 
-// --- passive mode: started without the file ---------------------------------
+// --- observe mode: started without the file ---------------------------------
 
-func TestReloadSignal_PassiveStartedWithoutFile_AppearanceFiresOnceAndKeepsFile(t *testing.T) {
-	p, path := newPassivePoller(t)
+func TestReloadSignal_ObserveStartedWithoutFile_AppearanceFiresOnceAndKeepsFile(t *testing.T) {
+	p, path := newObservePoller(t)
 	p.start()
 
 	p.poll(false)
 	writeReloadFile(t, path, mtime1)
 	p.poll(true)
 	if !fileExists(t, path) {
-		t.Fatal("passive Poll() removed the reload file")
+		t.Fatal("observe Poll() removed the reload file")
 	}
 	p.poll(false)
 	p.poll(false)
@@ -272,9 +272,9 @@ func TestReloadSignal_PassiveStartedWithoutFile_AppearanceFiresOnceAndKeepsFile(
 	p.poll(false)
 }
 
-// --- passive mode: started with the file ------------------------------------
+// --- observe mode: started with the file ------------------------------------
 
-func TestReloadSignal_PassiveStartedWithFile_MtimeChangeFiresOnce(t *testing.T) {
+func TestReloadSignal_ObserveStartedWithFile_MtimeChangeFiresOnce(t *testing.T) {
 	cases := []struct {
 		name   string
 		change time.Time
@@ -284,7 +284,7 @@ func TestReloadSignal_PassiveStartedWithFile_MtimeChangeFiresOnce(t *testing.T) 
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p, path := newPassivePoller(t)
+			p, path := newObservePoller(t)
 			writeReloadFile(t, path, mtime1)
 			p.start()
 
@@ -297,7 +297,7 @@ func TestReloadSignal_PassiveStartedWithFile_MtimeChangeFiresOnce(t *testing.T) 
 	}
 }
 
-func TestReloadSignal_PassiveStartedWithFile_EachChangeFiresOnce(t *testing.T) {
+func TestReloadSignal_ObserveStartedWithFile_EachChangeFiresOnce(t *testing.T) {
 	// Each element of steps is a batch of mtimes applied between two polls;
 	// every batch must yield exactly one true followed by false.
 	cases := []struct {
@@ -311,7 +311,7 @@ func TestReloadSignal_PassiveStartedWithFile_EachChangeFiresOnce(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p, path := newPassivePoller(t)
+			p, path := newObservePoller(t)
 			writeReloadFile(t, path, mtime1)
 			p.start()
 
@@ -326,9 +326,9 @@ func TestReloadSignal_PassiveStartedWithFile_EachChangeFiresOnce(t *testing.T) {
 	}
 }
 
-// --- passive mode: deletion and reappearance --------------------------------
+// --- observe mode: deletion and reappearance --------------------------------
 
-func TestReloadSignal_PassiveDeletedThenReappears(t *testing.T) {
+func TestReloadSignal_ObserveDeletedThenReappears(t *testing.T) {
 	cases := []struct {
 		name          string
 		startWithFile bool // false: file is written after start() and the baseline is set by a poll
@@ -342,7 +342,7 @@ func TestReloadSignal_PassiveDeletedThenReappears(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p, path := newPassivePoller(t)
+			p, path := newObservePoller(t)
 			if tc.startWithFile {
 				writeReloadFile(t, path, tc.originalAt)
 				p.start()
@@ -357,13 +357,13 @@ func TestReloadSignal_PassiveDeletedThenReappears(t *testing.T) {
 			p.poll(false)
 			p.poll(false)
 			if fileExists(t, path) {
-				t.Fatal("passive Poll() recreated the deleted reload file")
+				t.Fatal("observe Poll() recreated the deleted reload file")
 			}
 
 			writeReloadFile(t, path, tc.reappearAt)
 			p.poll(true)
 			if !fileExists(t, path) {
-				t.Fatal("passive Poll() removed the reappeared reload file")
+				t.Fatal("observe Poll() removed the reappeared reload file")
 			}
 			p.poll(false)
 		})
@@ -374,7 +374,7 @@ func TestReloadSignal_PassiveDeletedThenReappears(t *testing.T) {
 
 // pollFalseWhileUnreadable makes dir unsearchable, asserts Poll() reports false
 // for the resulting stat error, then restores the directory.
-func pollFalseWhileUnreadable(t *testing.T, r *reloadSignal, dir string) {
+func pollFalseWhileUnreadable(t *testing.T, r reloadSignal, dir string) {
 	t.Helper()
 	unlock := lockDir(t, dir, 0)
 	if got := r.Poll(); got {
@@ -383,13 +383,13 @@ func pollFalseWhileUnreadable(t *testing.T, r *reloadSignal, dir string) {
 	unlock()
 }
 
-func TestReloadSignal_PassiveStatErrorReturnsFalseAndKeepsBaseline(t *testing.T) {
+func TestReloadSignal_ObserveStatErrorReturnsFalseAndKeepsBaseline(t *testing.T) {
 	skipIfPermissionsUnenforced(t)
 
 	t.Run("started with file, change pending", func(t *testing.T) {
 		dir, path := reloadPath(t)
 		writeReloadFile(t, path, mtime1)
-		r := newReloadSignal(path, true)
+		r := newReloadSignal(path, config.ReloadObserve)
 
 		setMtime(t, path, mtime2)
 		pollFalseWhileUnreadable(t, r, dir)
@@ -409,7 +409,7 @@ func TestReloadSignal_PassiveStatErrorReturnsFalseAndKeepsBaseline(t *testing.T)
 	t.Run("started with file, no change", func(t *testing.T) {
 		dir, path := reloadPath(t)
 		writeReloadFile(t, path, mtime1)
-		r := newReloadSignal(path, true)
+		r := newReloadSignal(path, config.ReloadObserve)
 
 		pollFalseWhileUnreadable(t, r, dir)
 
@@ -421,7 +421,7 @@ func TestReloadSignal_PassiveStatErrorReturnsFalseAndKeepsBaseline(t *testing.T)
 
 	t.Run("started without file, file appears", func(t *testing.T) {
 		dir, path := reloadPath(t)
-		r := newReloadSignal(path, true)
+		r := newReloadSignal(path, config.ReloadObserve)
 
 		writeReloadFile(t, path, mtime1)
 		pollFalseWhileUnreadable(t, r, dir)
@@ -430,12 +430,12 @@ func TestReloadSignal_PassiveStatErrorReturnsFalseAndKeepsBaseline(t *testing.T)
 			t.Fatal("Poll() = false after recovering from stat error, want true (baseline should be unchanged)")
 		}
 		if !fileExists(t, path) {
-			t.Fatal("passive Poll() removed the reload file")
+			t.Fatal("observe Poll() removed the reload file")
 		}
 	})
 }
 
-func TestReloadSignal_PassiveConstructorStatError_FirstPollSetsBaseline(t *testing.T) {
+func TestReloadSignal_ObserveConstructorStatError_FirstPollSetsBaseline(t *testing.T) {
 	skipIfPermissionsUnenforced(t)
 
 	cases := []struct {
@@ -455,7 +455,7 @@ func TestReloadSignal_PassiveConstructorStatError_FirstPollSetsBaseline(t *testi
 				writeReloadFile(t, path, *tc.before)
 			}
 			unlock := lockDir(t, dir, 0)
-			r := newReloadSignal(path, true)
+			r := newReloadSignal(path, config.ReloadObserve)
 			unlock()
 			if tc.after != nil {
 				writeReloadFile(t, path, *tc.after)
@@ -479,11 +479,11 @@ func TestReloadSignal_PassiveConstructorStatError_FirstPollSetsBaseline(t *testi
 
 func timePtr(t time.Time) *time.Time { return &t }
 
-func TestReloadSignal_ActiveStatErrorReturnsFalse(t *testing.T) {
+func TestReloadSignal_ConsumeStatErrorReturnsFalse(t *testing.T) {
 	skipIfPermissionsUnenforced(t)
 
 	dir, path := reloadPath(t)
-	r := newReloadSignal(path, false)
+	r := newReloadSignal(path, config.ReloadConsume)
 
 	writeReloadFile(t, path, mtime1)
 	pollFalseWhileUnreadable(t, r, dir)
@@ -495,15 +495,15 @@ func TestReloadSignal_ActiveStatErrorReturnsFalse(t *testing.T) {
 		t.Fatal("Poll() = false after recovery with file present, want true")
 	}
 	if fileExists(t, path) {
-		t.Fatal("active Poll() did not remove the reload file")
+		t.Fatal("consume Poll() did not remove the reload file")
 	}
 }
 
-func TestReloadSignal_ActiveRemoveFailureReturnsFalse(t *testing.T) {
+func TestReloadSignal_ConsumeRemoveFailureReturnsFalse(t *testing.T) {
 	skipIfPermissionsUnenforced(t)
 
 	dir, path := reloadPath(t)
-	r := newReloadSignal(path, false)
+	r := newReloadSignal(path, config.ReloadConsume)
 
 	writeReloadFile(t, path, mtime1)
 	// Readable and searchable (stat succeeds) but not writable (remove fails).
@@ -520,16 +520,16 @@ func TestReloadSignal_ActiveRemoveFailureReturnsFalse(t *testing.T) {
 		t.Fatal("Poll() = false once removal can succeed, want true")
 	}
 	if fileExists(t, path) {
-		t.Fatal("active Poll() did not remove the reload file")
+		t.Fatal("consume Poll() did not remove the reload file")
 	}
 }
 
 func TestReloadSignal_ConstructorAndPollDoNotPanicOnStatError(t *testing.T) {
 	skipIfPermissionsUnenforced(t)
 
-	for _, passive := range []bool{true, false} {
-		passive := passive
-		t.Run(map[bool]string{true: "passive", false: "active"}[passive], func(t *testing.T) {
+	for _, mode := range []config.ReloadMode{config.ReloadObserve, config.ReloadConsume} {
+		mode := mode
+		t.Run(mode.String(), func(t *testing.T) {
 			dir, path := reloadPath(t)
 			writeReloadFile(t, path, mtime1)
 			lockDir(t, dir, 0)
@@ -539,7 +539,7 @@ func TestReloadSignal_ConstructorAndPollDoNotPanicOnStatError(t *testing.T) {
 					t.Fatalf("panic: %v", rec)
 				}
 			}()
-			r := newReloadSignal(path, passive)
+			r := newReloadSignal(path, mode)
 			if r == nil {
 				t.Fatal("newReloadSignal returned nil")
 			}

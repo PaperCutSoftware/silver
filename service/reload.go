@@ -8,28 +8,79 @@ package main
 import (
 	"os"
 	"time"
+
+	"github.com/papercutsoftware/silver/service/config"
 )
 
-// reloadSignal watches for service restart signals via a reload file.
-// In active mode (standalone services), the service consumes (deletes) the file.
-// In passive mode (such as AllUsers installations where multiple user sessions
-// share one installation), instances watch the file without deleting it,
-// restarting when the file is updated or touched.
-type reloadSignal struct {
-	path        string
-	passive     bool
-	baseline    fileState
-	hasBaseline bool  // True once an initial filesystem check succeeds; avoids false restarts if startup checks encounter transient locks.
-	startedAt   int64 // Timestamp (UnixNano) when the watcher started, used to ignore pre-existing reload files if the baseline check was delayed.
+// reloadSignal monitors for incoming restart or update requests directed at the running service instance.
+type reloadSignal interface {
+	// Poll reports whether an application reload or restart has been requested since the last check.
+	Poll() bool
 }
 
-// fileState is comparable with ==, so mtime is stored as UnixNano rather than time.Time.
+// newReloadSignal constructs a reload monitor configured for the specified coordination mode (see config.ReloadMode).
+func newReloadSignal(path string, mode config.ReloadMode) reloadSignal {
+	if mode == config.ReloadObserve {
+		return newObservingReloadSignal(path)
+	}
+	return &consumingReloadSignal{path: path}
+}
+
+// consumingReloadSignal implements exclusive reload signaling for single-instance services.
+type consumingReloadSignal struct {
+	path string
+}
+
+// Poll detects pending reload requests and acknowledges them immediately so each request is handled exactly once.
+func (r *consumingReloadSignal) Poll() bool {
+	if _, err := os.Stat(r.path); err != nil {
+		return false
+	}
+	return os.Remove(r.path) == nil
+}
+
+// observingReloadSignal monitors shared reload requests non-destructively,
+// allowing concurrent service instances across user sessions to independently detect update events.
+type observingReloadSignal struct {
+	path        string
+	baseline    fileState // Snapshot of the signal state from the previous check; changes represent a new reload request.
+	hasBaseline bool      // hasBaseline tracks whether the initial state has been established, preventing false restarts during startup contention.
+	startedAt   int64     // Startup timestamp used to ignore stale reload signals left over from previous installations.
+}
+
+// newObservingReloadSignal initializes an observing reload monitor, establishing an initial baseline
+// to ensure stale signals from prior updates do not trigger an immediate, unintended restart at startup.
+func newObservingReloadSignal(path string) *observingReloadSignal {
+	r := &observingReloadSignal{path: path, startedAt: time.Now().UnixNano()}
+	r.baseline, r.hasBaseline = statFile(path)
+	return r
+}
+
+// Poll signals when the file is present and differs from the last state seen.
+func (r *observingReloadSignal) Poll() bool {
+	current, ok := statFile(r.path)
+	if !ok {
+		return false // Transient error (e.g. file lock or scan): keep the baseline and retry next cycle.
+	}
+	if !r.hasBaseline {
+		// We don't have an initial state to compare against yet.
+		// If the last modified time of the signal is after the watcher has
+		// started, then we can consider it to be a valid reload signal.
+		r.baseline, r.hasBaseline = current, true
+		return current.exists && current.mtime > r.startedAt
+	}
+	previous := r.baseline
+	r.baseline = current
+	return current.exists && current != previous
+}
+
+// fileState captures a point-in-time snapshot of the reload signal's existence and modification timestamp.
 type fileState struct {
 	exists bool
-	mtime  int64 // zero when absent
+	mtime  int64 // Timestamp in nanoseconds (zero when absent); comparable via equality operators.
 }
 
-// statFile returns the file's state. ok is false when it can't be determined.
+// statFile snapshots the signal state, returning ok=false if the target is temporarily inaccessible.
 func statFile(path string) (s fileState, ok bool) {
 	info, err := os.Stat(path)
 	switch {
@@ -40,50 +91,4 @@ func statFile(path string) (s fileState, ok bool) {
 	default:
 		return fileState{}, false
 	}
-}
-
-// newReloadSignal creates a watcher for service restart requests at path.
-// In passive mode, it records the initial state of the reload file so existing
-// update markers do not cause unwanted restarts when services or user sessions
-// start up.
-func newReloadSignal(path string, passive bool) *reloadSignal {
-	r := &reloadSignal{path: path, passive: passive, startedAt: time.Now().UnixNano()}
-	if passive {
-		r.baseline, r.hasBaseline = statFile(path)
-	}
-	return r
-}
-
-// Poll reports whether a reload was requested.
-func (r *reloadSignal) Poll() bool {
-	if r.passive {
-		return r.pollPassive()
-	}
-	return r.pollActive()
-}
-
-// pollActive consumes the reload file; it fires only if the removal succeeds.
-func (r *reloadSignal) pollActive() bool {
-	if _, err := os.Stat(r.path); err != nil {
-		return false
-	}
-	return os.Remove(r.path) == nil
-}
-
-// pollPassive checks if the reload file was modified to signal an update restart.
-func (r *reloadSignal) pollPassive() bool {
-	current, ok := statFile(r.path)
-	if !ok {
-		return false // Transient error (e.g. file lock or scan): preserve baseline and retry next cycle.
-	}
-	if !r.hasBaseline {
-		// The startup check was delayed by a transient error. Establish the baseline
-		// now and only signal a reload if an update occurred after this process started,
-		// preventing spurious restarts from leftover update markers.
-		r.baseline, r.hasBaseline = current, true
-		return current.exists && current.mtime > r.startedAt
-	}
-	previous := r.baseline
-	r.baseline = current
-	return current.exists && current != previous
 }
