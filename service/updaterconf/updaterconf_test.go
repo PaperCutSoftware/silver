@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestUpdateDisableEnableRoundTrip(t *testing.T) {
@@ -35,7 +36,7 @@ func TestUpdateDisableEnableRoundTrip(t *testing.T) {
         }
 	]
 }`
-	file, err := createConf(str)
+	file, err := createConf(t, str)
 	if err != nil {
 		t.Errorf("Failed to create conf file: %v", err)
 	}
@@ -96,7 +97,7 @@ func TestConfWithoutUpdates(t *testing.T) {
         }
 	]
 }`
-	file, err := createConf(str)
+	file, err := createConf(t, str)
 	if err != nil {
 		t.Errorf("Failed to create conf file: %v", err)
 	}
@@ -125,8 +126,11 @@ func TestConfWithoutUpdates(t *testing.T) {
 	}
 }
 
-func createConf(data string) (*os.File, error) {
-	file, err := ioutil.TempFile("", "test-silver-config")
+// createConf writes data to a config file in a fresh directory per test, so
+// files the updater writes beside it (.reload, backups) don't leak between tests.
+func createConf(t *testing.T, data string) (*os.File, error) {
+	t.Helper()
+	file, err := ioutil.TempFile(t.TempDir(), "test-silver-config")
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +142,7 @@ func createConf(data string) (*os.File, error) {
 }
 
 func TestCreateArgs(t *testing.T) {
-	file, err := createConf(`{"ServiceDescription": {"DisplayName": "The Simple Service"`)
+	file, err := createConf(t, `{"ServiceDescription": {"DisplayName": "The Simple Service"`)
 	if err != nil {
 		t.Errorf("Failed to create conf file: %v", err)
 	}
@@ -197,5 +201,135 @@ func TestCreateArgs(t *testing.T) {
 				t.Errorf("Create expected to return non nil")
 			}
 		})
+	}
+}
+
+// --- reload file ---------------------------------------------------------------
+
+// reloadFixture creates a silver dir holding an auto-update-enabled config.
+func reloadFixture(t *testing.T) (silverDir, confPath, reloadPath string) {
+	t.Helper()
+	silverDir = t.TempDir()
+	confPath = filepath.Join(silverDir, "silver.conf")
+	conf := `{
+	"ServiceDescription": {"DisplayName": "Reload Service"},
+	"Services": [{"Path": "simple-server.exe"}],
+	"StartupTasks": [{"Path": "my-updater.exe", "Args": ["https://example.invalid/check"]}]
+}`
+	if err := osutils.WriteFileString(confPath, conf, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return silverDir, confPath, filepath.Join(silverDir, config.ReloadFileName)
+}
+
+// writeReload writes an empty .reload whose mtime is now minus age
+// (a negative age gives a future mtime).
+func writeReload(t *testing.T, path string, age time.Duration) {
+	t.Helper()
+	if err := os.WriteFile(path, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	mt := time.Now().Add(-age)
+	if err := os.Chtimes(path, mt, mt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Create never deletes .reload, whatever its age: a consuming service that
+// hasn't handled it yet must still reload, and observing services may not
+// have seen it yet.
+func TestCreate_KeepsReloadFile(t *testing.T) {
+	cases := []struct {
+		name string
+		age  time.Duration
+	}{
+		{name: "just written", age: 0},
+		{name: "left over from an earlier update", age: time.Hour},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, conf, reload := reloadFixture(t)
+			writeReload(t, reload, tc.age)
+			if _, err := updaterconf.Create(dir, conf, "my-updater"); err != nil {
+				t.Fatalf("Create() = %v", err)
+			}
+			if !osutils.FileExists(reload) {
+				t.Error(".reload removed by Create(), want it kept")
+			}
+		})
+	}
+}
+
+// Toggling auto-update while an earlier reload is still pending must apply the
+// change and leave a pending reload, so the services reload with the final config.
+func TestToggleAutoUpdates_WhileReloadPending(t *testing.T) {
+	dir, conf, reload := reloadFixture(t)
+	writeReload(t, reload, 0)
+	u, err := updaterconf.Create(dir, conf, "my-updater")
+	if err != nil {
+		t.Fatalf("Create() = %v", err)
+	}
+
+	steps := []struct {
+		name        string
+		toggle      func() error
+		wantEnabled bool
+	}{
+		{"disable", u.DisableAutoUpdate, false},
+		{"enable", u.EnableAutoUpdates, true},
+		{"disable again", u.DisableAutoUpdate, false},
+	}
+	for _, s := range steps {
+		if !u.IsReloading() {
+			t.Fatalf("%s: precondition: IsReloading() = false, want a pending reload", s.name)
+		}
+		if err := s.toggle(); err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		if got, err := u.IsAutoUpdateEnabled(); err != nil {
+			t.Fatalf("%s: IsAutoUpdateEnabled() = %v", s.name, err)
+		} else if got != s.wantEnabled {
+			t.Errorf("%s: IsAutoUpdateEnabled() = %v, want %v", s.name, got, s.wantEnabled)
+		}
+	}
+	if !u.IsReloading() {
+		t.Error("IsReloading() = false after toggles, want a pending reload")
+	}
+}
+
+// With a .reload left over from an earlier update, toggling auto-update must
+// still work and must signal a new reload by refreshing the file's mtime, so
+// observing services see it.
+func TestToggleAutoUpdates_WithLeftoverReload(t *testing.T) {
+	dir, conf, reload := reloadFixture(t)
+	writeReload(t, reload, time.Hour)
+	u, err := updaterconf.Create(dir, conf, "my-updater")
+	if err != nil {
+		t.Fatalf("Create() = %v", err)
+	}
+	steps := []struct {
+		name   string
+		toggle func() error
+	}{
+		{"disable", u.DisableAutoUpdate},
+		{"enable", u.EnableAutoUpdates},
+	}
+	for _, s := range steps {
+		// Age the file again so each step starts from a leftover .reload.
+		old := time.Now().Add(-time.Hour)
+		writeReload(t, reload, time.Hour)
+		if err := s.toggle(); err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		info, err := os.Stat(reload)
+		if err != nil {
+			t.Fatalf("%s: .reload missing after toggle: %v", s.name, err)
+		}
+		if !info.ModTime().After(old.Add(time.Minute)) {
+			t.Errorf("%s: .reload mtime = %v, want it refreshed to about now", s.name, info.ModTime())
+		}
+		if !u.IsReloading() {
+			t.Errorf("%s: IsReloading() = false right after toggle, want true", s.name)
+		}
 	}
 }

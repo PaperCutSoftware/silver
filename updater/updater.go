@@ -21,6 +21,7 @@ import (
 	"os"
 
 	"github.com/papercutsoftware/silver/service/config"
+	"github.com/papercutsoftware/silver/service/reloadfile"
 	"github.com/papercutsoftware/silver/updater/update"
 )
 
@@ -119,7 +120,7 @@ func upgradeComplete(upgradeInfo *update.UpgradeInfo) {
 	_ = ioutil.WriteFile(*versionFile, []byte(upgradeInfo.Version+"\n"), 0644)
 
 	// Request service restart by writing the reload file into our root
-	_ = ioutil.WriteFile(config.ReloadFileName, []byte(""), 0644)
+	_ = reloadfile.Request(config.ReloadFileName, 0644)
 }
 
 func download(url string) (string, error) {
