@@ -402,7 +402,7 @@ While delivering manifests over a secure HTTPS connection is a fundamental first
 
 * `updater.exe --public-key=... [update-url]`: Checks for and performs an update. Place command-line flags before the update URL.
 * `updater.exe -v`: Displays the current version from the `.version` file.  
-* `updater.exe -rootDir <folder> ...`: Runs in the context of `<folder>`. Resolves all paths relative to `<folder>`.
+* `updater.exe -rootDir <folder> ...`: Updates a specific component located within the installation. All file extractions and relative paths operate inside `<folder>`. To protect the host system, `<folder>` must resolve inside the installation directory (including through symlinks or junctions), or the updater exits before connecting to the update server. Uses the installation's existing `http-proxy.conf`.
 * `updater.exe profile-set-random-id`: Sets a unique random ID for this installation, sent to the update server.  
 * `updater.exe profile-set-channel <channel-name>`: Sets the update channel (e.g., `beta`, `stable`), also sent to the update server for targeted rollouts.
 

@@ -10,6 +10,7 @@ package main
 
 import (
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -29,7 +30,7 @@ var (
 	allowHTTP       = flag.Bool("http", false, "Debug only: Support non-https for update checking")
 	publicKey       = flag.String("public-key", "", "(Optional) Base64 encoded Ed25519 public key for update manifest verification.")
 	allowInsecure   = flag.Bool("insecure", false, "Support insecure & self-signed certificates for update checking")
-	rootDir         = flag.String("rootDir", "", "Resolve relative paths (version file, .reload, zip extraction, operations) against this folder")
+	rootDir         = flag.String("rootDir", "", "Target directory for updating a component; must reside within the installation folder")
 
 	// This is a deprecated alias for --insecure. Previously this also included HTTP support,
 	// but that is too risky to allow by default, so now it only allows insecure HTTPS certificates.
@@ -80,8 +81,9 @@ func main() {
 	flag.Usage = usage
 	flag.Parse()
 
-	// pin the proxy configuration for the whole service
-	// we don't change proxies for each subcomponent/component
+	// Pin the installation-wide proxy configuration file before switching into
+	// a component directory. Proxy settings belong to the installation, not
+	// individual components, and must remain accessible on proxied networks.
 	proxyConf, err := filepath.Abs(proxyConfFileName)
 	if err != nil {
 		proxyConf = proxyConfFileName
@@ -132,19 +134,60 @@ func main() {
 	}
 }
 
+// enterRootDir switches the updater into a component directory while ensuring
+// ensures that the component directory must be a child directory of the
+// updater
 func enterRootDir(rootDir string) error {
 	if rootDir == "" {
 		return nil
 	}
-	info, err := os.Stat(rootDir)
+	installRoot, err := resolveDir(".")
+	if err != nil {
+		return fmt.Errorf("unable to resolve install folder for root folder %q: %w", rootDir, err)
+	}
+	target, err := resolveDir(rootDir)
 	if err != nil {
 		return fmt.Errorf("root folder %q: %w", rootDir, err)
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("root folder %q is not a directory", rootDir)
+	if !isWithin(installRoot, target) {
+		return fmt.Errorf("root folder %q resolves to %q, which is outside the install folder %q", rootDir, target, installRoot)
 	}
-	if err := os.Chdir(rootDir); err != nil {
+	if err := os.Chdir(target); err != nil {
 		return fmt.Errorf("unable to change to root folder %q: %w", rootDir, err)
 	}
+	// Confirm the final directory after switching, guards against concurrent
+	// path modifications or links swapped during directory traversal.
+	landed, err := resolveDir(".")
+	if err != nil || !isWithin(installRoot, landed) {
+		_ = os.Chdir(installRoot)
+		return fmt.Errorf("root folder %q changed while entering it; refusing to continue", rootDir)
+	}
 	return nil
+}
+
+// resolveDir returns the absolute canonical directory path for p with all
+// symbolic links and junctions fully resolved
+func resolveDir(p string) (string, error) {
+	resolved, err := finalPath(p)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", errors.New("is not a directory")
+	}
+	return resolved, nil
+}
+
+// isWithin reports whether path is located within root or matches root itself.
+// Both paths must be fully resolved canonical directory paths.
+func isWithin(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false // e.g. a different volume on Windows
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

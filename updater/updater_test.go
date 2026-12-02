@@ -85,6 +85,18 @@ func mustMkdir(t *testing.T, path string) {
 	}
 }
 
+// mustSymlink creates a symlink, skipping the test where the OS won't allow it
+// (e.g. Windows without Developer Mode or admin rights).
+func mustSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		t.Fatalf("symlink %q -> %q: %v", link, target, err)
+	}
+}
+
 func assertExists(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Stat(path); err != nil {
@@ -227,8 +239,17 @@ type runResult struct {
 
 func runUpdater(t *testing.T, bin, dir string, args ...string) runResult {
 	t.Helper()
+	return runUpdaterEnv(t, bin, dir, nil, args...)
+}
+
+// runUpdaterEnv is runUpdater with extra environment variables ("KEY=value").
+func runUpdaterEnv(t *testing.T, bin, dir string, env []string, args ...string) runResult {
+	t.Helper()
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = dir
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -260,14 +281,20 @@ func requireExitOK(t *testing.T, res runResult) {
 func TestEnterRootDir_ChangesDir(t *testing.T) {
 	cases := []struct {
 		name string
-		// setup prepares root (the starting cwd) and returns the
-		// enterRootDir argument and the expected resulting cwd.
+		// setup prepares root (the starting cwd, i.e. the install root) and
+		// returns the enterRootDir argument and the expected resulting cwd.
 		setup func(t *testing.T, root string) (arg, want string)
 	}{
 		{
 			name: "empty is no-op",
 			setup: func(t *testing.T, root string) (string, string) {
 				return "", root
+			},
+		},
+		{
+			name: "dot is the install root",
+			setup: func(t *testing.T, root string) (string, string) {
+				return ".", root
 			},
 		},
 		{
@@ -285,10 +312,26 @@ func TestEnterRootDir_ChangesDir(t *testing.T) {
 			},
 		},
 		{
-			name: "absolute",
+			name: "dot-dot that stays inside",
 			setup: func(t *testing.T, root string) (string, string) {
-				target := realPath(t, t.TempDir())
-				return target, target
+				mustMkdir(t, filepath.Join(root, "a"))
+				mustMkdir(t, filepath.Join(root, "component1"))
+				return filepath.Join("a", "..", "component1"), filepath.Join(root, "component1")
+			},
+		},
+		{
+			name: "absolute inside install root",
+			setup: func(t *testing.T, root string) (string, string) {
+				mustMkdir(t, filepath.Join(root, "component1"))
+				return filepath.Join(root, "component1"), filepath.Join(root, "component1")
+			},
+		},
+		{
+			name: "symlink to a folder inside install root",
+			setup: func(t *testing.T, root string) (string, string) {
+				mustMkdir(t, filepath.Join(root, "real"))
+				mustSymlink(t, filepath.Join(root, "real"), filepath.Join(root, "link"))
+				return "link", filepath.Join(root, "real")
 			},
 		},
 	}
@@ -310,17 +353,22 @@ func TestEnterRootDir_ChangesDir(t *testing.T) {
 
 func TestEnterRootDir_Errors(t *testing.T) {
 	cases := []struct {
-		name  string
+		name    string
+		missing bool // the target doesn't exist and must not be created
+		// setup prepares root (the starting cwd, i.e. the install root) and
+		// returns the enterRootDir argument.
 		setup func(t *testing.T, root string) string
 	}{
 		{
-			name: "missing relative path",
+			name:    "missing relative path",
+			missing: true,
 			setup: func(t *testing.T, root string) string {
 				return "does-not-exist"
 			},
 		},
 		{
-			name: "missing absolute path",
+			name:    "missing absolute path",
+			missing: true,
 			setup: func(t *testing.T, root string) string {
 				return filepath.Join(root, "does-not-exist")
 			},
@@ -332,6 +380,55 @@ func TestEnterRootDir_Errors(t *testing.T) {
 				return "afile"
 			},
 		},
+		{
+			name: "absolute path outside install root",
+			setup: func(t *testing.T, root string) string {
+				return realPath(t, t.TempDir())
+			},
+		},
+		{
+			name: "parent of install root",
+			setup: func(t *testing.T, root string) string {
+				return ".."
+			},
+		},
+		{
+			name: "dot-dot to a sibling folder",
+			setup: func(t *testing.T, root string) string {
+				mustMkdir(t, filepath.Join(filepath.Dir(root), "sibling"))
+				return filepath.Join("..", "sibling")
+			},
+		},
+		{
+			name: "symlink inside install root pointing outside",
+			setup: func(t *testing.T, root string) string {
+				mustSymlink(t, realPath(t, t.TempDir()), filepath.Join(root, "escape"))
+				return "escape"
+			},
+		},
+		{
+			name: "symlinked parent pointing outside",
+			setup: func(t *testing.T, root string) string {
+				outside := realPath(t, t.TempDir())
+				mustMkdir(t, filepath.Join(outside, "sub"))
+				mustSymlink(t, outside, filepath.Join(root, "escape"))
+				return filepath.Join("escape", "sub")
+			},
+		},
+		{
+			name: "junction inside install root pointing outside",
+			setup: func(t *testing.T, root string) string {
+				if runtime.GOOS != "windows" {
+					t.Skip("junctions are Windows-only")
+				}
+				link := filepath.Join(root, "escape")
+				out, err := exec.Command("cmd", "/c", "mklink", "/J", link, realPath(t, t.TempDir())).CombinedOutput()
+				if err != nil {
+					t.Fatalf("mklink /J: %v\n%s", err, out)
+				}
+				return "escape"
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -339,11 +436,17 @@ func TestEnterRootDir_Errors(t *testing.T) {
 			chdirForTest(t, root)
 			arg := tc.setup(t, root)
 
-			if err := enterRootDir(arg); err == nil {
+			err := enterRootDir(arg)
+			if err == nil {
 				t.Fatalf("enterRootDir(%q) = nil, want error", arg)
 			}
-			// Must not create the folder.
-			if tc.name != "regular file" {
+			if !strings.Contains(err.Error(), arg) {
+				t.Errorf("error %q does not name the folder %q", err, arg)
+			}
+			if got := cwd(t); got != root {
+				t.Errorf("working directory = %q after error, want it unchanged at %q", got, root)
+			}
+			if tc.missing {
 				p := arg
 				if !filepath.IsAbs(p) {
 					p = filepath.Join(root, p)
@@ -412,13 +515,11 @@ func TestCLI_RootDir_EndToEnd(t *testing.T) {
 		assertNothingWrittenTo(t, root)
 	})
 
-	t.Run("absolute rootDir", func(t *testing.T) {
+	t.Run("absolute rootDir inside install root", func(t *testing.T) {
 		root := newInstallRoot(t)
-		elsewhere := realPath(t, t.TempDir())
-		res := runUpdater(t, bin, elsewhere, "-http", "-rootDir", filepath.Join(root, "component1"), srv.checkURL())
+		res := runUpdater(t, bin, root, "-http", "-rootDir", filepath.Join(root, "component1"), srv.checkURL())
 		requireExitOK(t, res)
 		assertUpgradedInto(t, filepath.Join(root, "component1"))
-		assertNothingWrittenTo(t, elsewhere)
 		assertNothingWrittenTo(t, root)
 	})
 
@@ -497,9 +598,8 @@ func TestCLI_ShowVersion_RespectsRootDir(t *testing.T) {
 		}
 	})
 
-	t.Run("absolute rootDir", func(t *testing.T) {
-		elsewhere := realPath(t, t.TempDir())
-		res := runUpdater(t, bin, elsewhere, "-rootDir", filepath.Join(root, "component1"), "-v")
+	t.Run("absolute rootDir inside install root", func(t *testing.T) {
+		res := runUpdater(t, bin, root, "-rootDir", filepath.Join(root, "component1"), "-v")
 		requireExitOK(t, res)
 		if !strings.Contains(res.stdout, "42.7.3") {
 			t.Errorf("stdout = %q, want it to contain 42.7.3", res.stdout)
@@ -519,30 +619,51 @@ func TestCLI_InvalidRootDir_FailsBeforeNetwork(t *testing.T) {
 	bin := buildUpdater(t)
 
 	cases := []struct {
-		name   string
-		setup  func(t *testing.T, root string)
-		folder string
-		isFile bool
+		name string
+		// setup prepares root (the updater's start dir) and returns the
+		// -rootDir value.
+		setup   func(t *testing.T, root string) string
+		missing bool
+		isFile  bool
 	}{
-		{name: "missing folder", folder: "nope-missing"},
+		{
+			name:    "missing folder",
+			missing: true,
+			setup:   func(t *testing.T, root string) string { return "nope-missing" },
+		},
 		{
 			name:   "not a directory",
-			folder: "plainfile",
 			isFile: true,
-			setup: func(t *testing.T, root string) {
+			setup: func(t *testing.T, root string) string {
 				writeFile(t, filepath.Join(root, "plainfile"), "x")
+				return "plainfile"
+			},
+		},
+		{
+			name: "outside install root",
+			setup: func(t *testing.T, root string) string {
+				outside := realPath(t, t.TempDir())
+				writeFile(t, filepath.Join(outside, ".version"), "1")
+				return outside
+			},
+		},
+		{
+			name: "symlink escaping install root",
+			setup: func(t *testing.T, root string) string {
+				outside := realPath(t, t.TempDir())
+				writeFile(t, filepath.Join(outside, ".version"), "1")
+				mustSymlink(t, outside, filepath.Join(root, "escape"))
+				return "escape"
 			},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := realPath(t, t.TempDir())
-			if tc.setup != nil {
-				tc.setup(t, root)
-			}
+			folder := tc.setup(t, root)
 			srv := newUpdateServer(t)
 
-			res := runUpdater(t, bin, root, "-http", "-rootDir", tc.folder, srv.checkURL())
+			res := runUpdater(t, bin, root, "-http", "-rootDir", folder, srv.checkURL())
 
 			if res.exitCode != 1 {
 				t.Errorf("exit code = %d, want 1\nstderr: %s", res.exitCode, res.stderr)
@@ -550,22 +671,63 @@ func TestCLI_InvalidRootDir_FailsBeforeNetwork(t *testing.T) {
 			if !strings.Contains(res.stderr, "ERROR:") {
 				t.Errorf("stderr = %q, want it to contain \"ERROR:\"", res.stderr)
 			}
-			if !strings.Contains(res.stderr, tc.folder) {
-				t.Errorf("stderr = %q, want it to name the folder %q", res.stderr, tc.folder)
+			if !strings.Contains(res.stderr, folder) {
+				t.Errorf("stderr = %q, want it to name the folder %q", res.stderr, folder)
 			}
 			if n := srv.hitCount(); n != 0 {
 				t.Errorf("update server received %d requests, want 0", n)
 			}
-			info, err := os.Stat(filepath.Join(root, tc.folder))
-			if tc.isFile {
-				if err != nil || info.IsDir() {
-					t.Errorf("expected %q to remain a regular file", tc.folder)
+			target := folder
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(root, target)
+			}
+			switch {
+			case tc.missing:
+				assertNotExists(t, target)
+			case tc.isFile:
+				if info, err := os.Stat(target); err != nil || info.IsDir() {
+					t.Errorf("expected %q to remain a regular file", folder)
 				}
-			} else {
-				assertNotExists(t, filepath.Join(root, tc.folder))
+			default:
+				assertFileContent(t, filepath.Join(target, ".version"), "1")
+				assertNotExists(t, filepath.Join(target, ".reload"))
 			}
 			assertNotExists(t, filepath.Join(root, ".reload"))
 			assertNotExists(t, filepath.Join(root, ".version"))
 		})
+	}
+}
+
+// The containment check must not depend on how filepath.EvalSymlinks treats
+// junctions, which the winsymlink GODEBUG setting controls on Go 1.23+.
+// Toolchains that don't know the setting ignore it.
+func TestCLI_JunctionEscape_RejectedForAnyWinsymlink(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("junctions are Windows-only")
+	}
+	bin := buildUpdater(t)
+	srv := newUpdateServer(t)
+
+	for _, godebug := range []string{"", "winsymlink=0", "winsymlink=1"} {
+		t.Run("GODEBUG="+godebug, func(t *testing.T) {
+			root := realPath(t, t.TempDir())
+			outside := realPath(t, t.TempDir())
+			writeFile(t, filepath.Join(outside, ".version"), "1")
+			link := filepath.Join(root, "escape")
+			if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, outside).CombinedOutput(); err != nil {
+				t.Fatalf("mklink /J: %v\n%s", err, out)
+			}
+
+			res := runUpdaterEnv(t, bin, root, []string{"GODEBUG=" + godebug}, "-http", "-rootDir", "escape", srv.checkURL())
+
+			if res.exitCode != 1 {
+				t.Errorf("exit code = %d, want 1\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+			}
+			assertFileContent(t, filepath.Join(outside, ".version"), "1")
+			assertNotExists(t, filepath.Join(outside, ".reload"))
+		})
+	}
+	if n := srv.hitCount(); n != 0 {
+		t.Errorf("update server received %d requests, want 0", n)
 	}
 }

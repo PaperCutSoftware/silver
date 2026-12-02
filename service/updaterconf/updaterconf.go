@@ -27,8 +27,10 @@ const (
 	scheduledTasksKey = "ScheduledTasks"
 	pathKey           = "Path"
 
-	// passiveReloadWindow is how long after .reload is touched a passive-mode
-	// reload counts as in progress: a few of the service's 10s reload polls.
+	// passiveReloadWindow defines how long a passive reload remains active after
+	// the reload file is touched (covering several 10-second polling cycles). This
+	// prevents administrators from toggling updates during an active reload while
+	// ensuring commands do not get permanently blocked after an update completes.
 	passiveReloadWindow = 30 * time.Second
 )
 
@@ -43,13 +45,12 @@ type UpdaterConf struct {
 	lock                 sync.Mutex
 }
 
-// CreateOption configures an UpdaterConf before Create touches the filesystem.
 type CreateOption func(*UpdaterConf)
 
-// PassiveReload is an update configuration where there may be multiple Silver
-// instances for a single Autoupdater. e.g. AllUsers services.
-// In this configuration, the .reload file isn't consumed, but rather watched
-// by the consumers for changes.
+// PassiveReload configures update handling for shared installations (such as
+// AllUsers services) where multiple user-session instances share a single
+// updater. In this mode, reload signals are preserved rather than deleted so
+// all running user sessions can detect the update and restart.
 func PassiveReload() CreateOption {
 	return func(u *UpdaterConf) { u.passiveReload = true }
 }
@@ -115,8 +116,9 @@ func (u *UpdaterConf) CurrentVersion() string {
 	return osutils.ReadStringFromFile(u.getFilePath(u.versionFilename), "")
 }
 
-// IsReloading returns if the reloading flag been set to instruct service reload in progress.
-// In passive mode, the file is never deleted, so check the last modified time instead.
+// IsReloading reports whether a service reload is currently in progress.
+// In passive mode, because the reload file is preserved for other sessions,
+// it checks if the reload file was touched within the recent reload window.
 func (u *UpdaterConf) IsReloading() bool {
 	reloadFilePath := u.getReloadFilePath()
 	if !u.passiveReload {
@@ -315,9 +317,12 @@ func (u *UpdaterConf) saveConfig(dto map[string]interface{}) error {
 	return ioutil.WriteFile(filePath, file, u.perm)
 }
 
+// deleteReloadFile cleans up any existing reload signal file during initialization.
+// In passive mode, the file is preserved so concurrent user sessions can still
+// detect recent updates and reload.
 func (u *UpdaterConf) deleteReloadFile() error {
 	if u.passiveReload {
-		// don't remove the .reload file if we're a passive updater
+		// Preserve the reload marker for other user sessions.
 		return nil
 	}
 	reloadFilePath := u.getReloadFilePath()
@@ -346,7 +351,8 @@ func (u *UpdaterConf) backupServiceConfigIfRequired() error {
 	return nil
 }
 
-// reloadApp triggers a service reload
+// reloadApp signals running services and user sessions to reload following a
+// configuration change or update.
 func (u *UpdaterConf) reloadApp() error {
 	filePath := u.getReloadFilePath()
 	if err := ioutil.WriteFile(filePath, []byte{}, u.perm); err != nil {
@@ -356,7 +362,8 @@ func (u *UpdaterConf) reloadApp() error {
 		return nil
 	}
 
-	// set mtime explicitly rather than assuming platform behaviour
+	// Explicitly set the modification timestamp so passive watchers reliably
+	// detect the reload across all operating systems.
 	now := time.Now()
 	return os.Chtimes(filePath, now, now)
 }

@@ -10,15 +10,17 @@ import (
 	"time"
 )
 
-// reloadSignal watches for the .reload file that asks the service to restart.
-// In active mode the file is consumed (removed). In passive mode the file is
-// never touched; a reload fires when it appears or its modification time changes.
+// reloadSignal watches for service restart signals via a reload file.
+// In active mode (standalone services), the service consumes (deletes) the file.
+// In passive mode (such as AllUsers installations where multiple user sessions
+// share one installation), instances watch the file without deleting it,
+// restarting when the file is updated or touched.
 type reloadSignal struct {
 	path        string
 	passive     bool
 	baseline    fileState
-	hasBaseline bool  // false until a stat succeeds; see pollPassive
-	startedAt   int64 // UnixNano when the watcher was created
+	hasBaseline bool  // True once an initial filesystem check succeeds; avoids false restarts if startup checks encounter transient locks.
+	startedAt   int64 // Timestamp (UnixNano) when the watcher started, used to ignore pre-existing reload files if the baseline check was delayed.
 }
 
 // fileState is comparable with ==, so mtime is stored as UnixNano rather than time.Time.
@@ -40,9 +42,10 @@ func statFile(path string) (s fileState, ok bool) {
 	}
 }
 
-// newReloadSignal returns a watcher for the reload file at path. In passive
-// mode the file's current state is taken as the baseline, so a file that is
-// already present does not trigger a reload.
+// newReloadSignal creates a watcher for service restart requests at path.
+// In passive mode, it records the initial state of the reload file so existing
+// update markers do not cause unwanted restarts when services or user sessions
+// start up.
 func newReloadSignal(path string, passive bool) *reloadSignal {
 	r := &reloadSignal{path: path, passive: passive, startedAt: time.Now().UnixNano()}
 	if passive {
@@ -67,15 +70,16 @@ func (r *reloadSignal) pollActive() bool {
 	return os.Remove(r.path) == nil
 }
 
-// pollPassive fires when the file is present and differs from the last state seen.
+// pollPassive checks if the reload file was modified to signal an update restart.
 func (r *reloadSignal) pollPassive() bool {
 	current, ok := statFile(r.path)
 	if !ok {
-		return false // unknown state: keep the baseline
+		return false // Transient error (e.g. file lock or scan): preserve baseline and retry next cycle.
 	}
 	if !r.hasBaseline {
-		// We haven't established a baseline to compare to yet.
-		// As this is the first successful poll, set it as the baseline.
+		// The startup check was delayed by a transient error. Establish the baseline
+		// now and only signal a reload if an update occurred after this process started,
+		// preventing spurious restarts from leftover update markers.
 		r.baseline, r.hasBaseline = current, true
 		return current.exists && current.mtime > r.startedAt
 	}
