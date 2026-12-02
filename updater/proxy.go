@@ -16,10 +16,12 @@ import (
 	"strings"
 )
 
+const proxyConfFileName = "http-proxy.conf"
+
 // setupHTTPProxy attempts to set the HTTP(S)_PROXY vars using
-// the SILVER_HTTP_PROXY or http-proxy.conf file.
+// the SILVER_HTTP_PROXY or the proxy conf file at confPath.
 // Return an error if we attempted and failed to do so.
-func setupHTTPProxy(proxy string) error {
+func setupHTTPProxy(proxy, confPath string) error {
 	// the proxy could be from a command line argument
 	if proxy != "" {
 		return setProxyEnv(proxy)
@@ -30,7 +32,7 @@ func setupHTTPProxy(proxy string) error {
 		return setProxyEnv(proxy)
 	}
 
-	dat, err := os.ReadFile("http-proxy.conf")
+	dat, err := os.ReadFile(confPath)
 	if err != nil {
 		return err
 	}

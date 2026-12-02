@@ -442,6 +442,43 @@ func TestCLI_RootDir_EndToEnd(t *testing.T) {
 	})
 }
 
+// Ensure that we read the proxy configuration from the top-level
+func TestCLI_ProxyConf_ReadFromStartDir(t *testing.T) {
+	t.Setenv("SILVER_HTTP_PROXY", "")
+	bin := buildUpdater(t)
+	srv := newUpdateServer(t)
+	const proxy = "http://127.0.0.1:1"
+	const used = "Using HTTP/HTTPS proxy: " + proxy
+
+	cases := []struct {
+		name      string
+		confDir   string // relative to root
+		args      []string
+		wantProxy bool
+	}{
+		{name: "no rootDir, conf in start dir", confDir: ".", wantProxy: true},
+		{name: "rootDir, conf in start dir", confDir: ".", args: []string{"-rootDir", "component1"}, wantProxy: true},
+		{name: "rootDir, conf only in rootDir", confDir: "component1", args: []string{"-rootDir", "component1"}, wantProxy: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newInstallRoot(t)
+			if len(tc.args) == 0 {
+				writeFile(t, filepath.Join(root, ".version"), "1")
+			}
+			writeFile(t, filepath.Join(root, tc.confDir, "http-proxy.conf"), proxy+"\n")
+
+			args := append([]string{"-http"}, tc.args...)
+			res := runUpdater(t, bin, root, append(args, srv.checkURL())...)
+			requireExitOK(t, res)
+
+			if got := strings.Contains(res.stdout, used); got != tc.wantProxy {
+				t.Errorf("stdout contains %q = %v, want %v\nstdout: %s", used, got, tc.wantProxy, res.stdout)
+			}
+		})
+	}
+}
+
 func TestCLI_ShowVersion_RespectsRootDir(t *testing.T) {
 	bin := buildUpdater(t)
 	root := realPath(t, t.TempDir())

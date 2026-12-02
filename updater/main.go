@@ -80,6 +80,13 @@ func main() {
 	flag.Usage = usage
 	flag.Parse()
 
+	// pin the proxy configuration for the whole service
+	// we don't change proxies for each subcomponent/component
+	proxyConf, err := filepath.Abs(proxyConfFileName)
+	if err != nil {
+		proxyConf = proxyConfFileName
+	}
+
 	if err := enterRootDir(*rootDir); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
 		os.Exit(1)
@@ -109,8 +116,7 @@ func main() {
 		http.DefaultTransport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
 
-	err := setupHTTPProxy(*httpProxy)
-	if err != nil {
+	if err := setupHTTPProxy(*httpProxy, proxyConf); err != nil {
 		fmt.Printf("ERROR: Ignoring error setting up proxy: %v\n", err)
 	}
 
