@@ -3,35 +3,37 @@
 // Copyright (c) 2014-2026 PaperCut Software http://www.papercut.com/
 // Use of this source code is governed by an MIT or GPL Version 2 license.
 // See the project's LICENSE file for more information.
-package main
+package reloadfile
 
 import (
 	"os"
 	"time"
-
-	"github.com/papercutsoftware/silver/service/config"
 )
 
-// reloadSignal monitors for incoming restart or update requests directed at the running service instance.
-type reloadSignal interface {
-	// Poll reports whether an application reload or restart has been requested since the last check.
+// Watcher monitors for incoming restart or update requests directed at the
+// running service instance.
+type Watcher interface {
+	// Poll reports whether an application reload or restart has been requested
+	// since the last check.
 	Poll() bool
 }
 
-// newReloadSignal constructs a reload monitor configured for the specified coordination mode (see config.ReloadMode).
-func newReloadSignal(path string, mode config.ReloadMode) reloadSignal {
-	if mode == config.ReloadObserve {
+// NewWatcher constructs a reload monitor configured for the specified
+// coordination mode (see Mode).
+func NewWatcher(path string, mode Mode) Watcher {
+	if mode == Observe {
 		return newObservingReloadSignal(path)
 	}
 	return &consumingReloadSignal{path: path}
 }
 
-// consumingReloadSignal implements exclusive reload signaling for single-instance services.
+// consumingReloadSignal implements exclusive reload signaling for
+// single-instance services.
 type consumingReloadSignal struct {
 	path string
 }
 
-// Poll detects pending reload requests and acknowledges them immediately so each request is handled exactly once.
+// Poll detects pending reload requests
 func (r *consumingReloadSignal) Poll() bool {
 	if _, err := os.Stat(r.path); err != nil {
 		return false
@@ -48,10 +50,9 @@ type observingReloadSignal struct {
 	startedAt   int64     // Startup timestamp used to ignore stale reload signals left over from previous installations.
 }
 
-// newObservingReloadSignal initializes an observing reload monitor, establishing an initial baseline
-// to ensure stale signals from prior updates do not trigger an immediate, unintended restart at startup.
 func newObservingReloadSignal(path string) *observingReloadSignal {
 	r := &observingReloadSignal{path: path, startedAt: time.Now().UnixNano()}
+	// pre-existing reload files are established as the baseline
 	r.baseline, r.hasBaseline = statFile(path)
 	return r
 }
@@ -60,7 +61,8 @@ func newObservingReloadSignal(path string) *observingReloadSignal {
 func (r *observingReloadSignal) Poll() bool {
 	current, ok := statFile(r.path)
 	if !ok {
-		return false // Transient error (e.g. file lock or scan): keep the baseline and retry next cycle.
+		// don't change the baseline
+		return false
 	}
 	if !r.hasBaseline {
 		// We don't have an initial state to compare against yet.
@@ -74,13 +76,11 @@ func (r *observingReloadSignal) Poll() bool {
 	return current.exists && current != previous
 }
 
-// fileState captures a point-in-time snapshot of the reload signal's existence and modification timestamp.
 type fileState struct {
 	exists bool
-	mtime  int64 // Timestamp in nanoseconds (zero when absent); comparable via equality operators.
+	mtime  int64 // Timestamp in nanoseconds (zero when absent)
 }
 
-// statFile snapshots the signal state, returning ok=false if the target is temporarily inaccessible.
 func statFile(path string) (s fileState, ok bool) {
 	info, err := os.Stat(path)
 	switch {

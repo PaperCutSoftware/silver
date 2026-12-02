@@ -22,37 +22,6 @@ import (
 const stopFileName = ".stop"
 const ReloadFileName = ".reload"
 
-// ReloadMode defines how service instances coordinate application reloads during updates.
-// It governs whether reload signals are consumed exclusively by a single service instance
-// or broadcast across multiple concurrent instances sharing the installation.
-// The default is ReloadConsume.
-type ReloadMode int
-
-const (
-	// ReloadConsume coordinates reloads for standard single-instance services.
-	// The running instance exclusively claims and clears the reload signal upon detection,
-	// guaranteeing that the reload triggers exactly once.
-	ReloadConsume ReloadMode = iota
-
-	// ReloadObserve coordinates reloads across multi-user or shared installations
-	// (such as per-user session agents in an AllUsers deployment). Reload signals
-	// are broadcast non-destructively so all active sessions sharing the installation
-	// detect the update and restart independently.
-	ReloadObserve
-)
-
-// String returns the canonical name of the reload mode ("consume" or "observe").
-func (m ReloadMode) String() string {
-	switch m {
-	case ReloadConsume:
-		return "consume"
-	case ReloadObserve:
-		return "observe"
-	default:
-		return fmt.Sprintf("ReloadMode(%d)", int(m))
-	}
-}
-
 type Config struct {
 	ServiceDescription ServiceDescription
 	ServiceConfig      ServiceConfig

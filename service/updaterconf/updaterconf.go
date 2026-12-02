@@ -16,43 +16,26 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/papercutsoftware/silver/lib/osutils"
 	"github.com/papercutsoftware/silver/service/config"
+	"github.com/papercutsoftware/silver/service/reloadfile"
 )
 
 const (
 	startupTasksKey   = "StartupTasks"
 	scheduledTasksKey = "ScheduledTasks"
 	pathKey           = "Path"
-
-	// observedReloadWindow defines the safety window during which shared services are considered actively reloading.
-	// This prevents administrators or update tasks from triggering conflicting configuration changes while session instances
-	// are mid-restart, while automatically unlocking once instances have stabilized.
-	observedReloadWindow = 30 * time.Second
 )
 
 type UpdaterConf struct {
-	silverDir            string            // The absolute path to the silver executable
-	silverConfigFilename string            // the filename for the silver config file
-	updaterFilename      string            // the filename without extension for the updater executable
-	versionFilename      string            // Filename storing version information .version by default
-	backupFilePrefix     string            // The prefix to use for backup files
-	perm                 os.FileMode       // Permission to use for all created files
-	reloadMode           config.ReloadMode // Reload coordination strategy used when signaling services; see WithReloadMode
+	silverDir            string      // The absolute path to the silver executable
+	silverConfigFilename string      // the filename for the silver config file
+	updaterFilename      string      // the filename without extension for the updater executable
+	versionFilename      string      // Filename storing version information .version by default
+	backupFilePrefix     string      // The prefix to use for backup files
+	perm                 os.FileMode // Permission to use for all created files
 	lock                 sync.Mutex
-}
-
-type CreateOption func(*UpdaterConf)
-
-// WithReloadMode configures the reload signaling strategy to align with the target service architecture.
-//
-// Use config.ReloadConsume (default) for standard, dedicated services where a single instance handles updates.
-// Use config.ReloadObserve for shared multi-user installations (such as AllUsers services), where update signals
-// must reach multiple concurrent user sessions without being consumed by the first instance to restart.
-func WithReloadMode(mode config.ReloadMode) CreateOption {
-	return func(u *UpdaterConf) { u.reloadMode = mode }
 }
 
 // Create creates UpdaterConf based on service location parameters.
@@ -60,7 +43,6 @@ func Create(
 	silverDir string,
 	silverConfigFilename string,
 	updaterFilename string,
-	opts ...CreateOption,
 ) (*UpdaterConf, error) {
 	if silverDir == "" || silverConfigFilename == "" {
 		return nil, errors.New("missing Silver service arguments")
@@ -77,16 +59,7 @@ func Create(
 		backupFilePrefix:     "backup-",
 		perm:                 0600,
 	}
-	for _, opt := range opts {
-		opt(u)
-	}
-
-	err := u.deleteReloadFile()
-	if err != nil {
-		return nil, err
-	}
-
-	err = u.backupServiceConfigIfRequired()
+	err := u.backupServiceConfigIfRequired()
 	if err != nil {
 		return nil, err
 	}
@@ -116,20 +89,10 @@ func (u *UpdaterConf) CurrentVersion() string {
 	return osutils.ReadStringFromFile(u.getFilePath(u.versionFilename), "")
 }
 
-// IsReloading reports whether a service reload cycle is actively in progress.
-// In observe mode (where reload signals persist to notify concurrent user sessions),
-// this evaluates whether an update was initiated within the active reload grace period.
+// IsReloading reports whether a reload request is waiting to be handled
+// (see reloadfile.Pending).
 func (u *UpdaterConf) IsReloading() bool {
-	reloadFilePath := u.getReloadFilePath()
-	if u.reloadMode != config.ReloadObserve {
-		return osutils.FileExists(reloadFilePath)
-	}
-	info, err := os.Stat(reloadFilePath)
-	if err != nil {
-		return false
-	}
-	age := time.Since(info.ModTime())
-	return age > -observedReloadWindow && age < observedReloadWindow
+	return reloadfile.Pending(u.getReloadFilePath())
 }
 
 func (u *UpdaterConf) getFilePath(filename string) string {
@@ -149,15 +112,11 @@ func (u *UpdaterConf) getReloadFilePath() string {
 	return u.getFilePath(config.ReloadFileName)
 }
 
-// EnableAutoUpdates enables auto updates
+// EnableAutoUpdates enables auto updates and attempts to trigger a reload.
 func (u *UpdaterConf) EnableAutoUpdates() error {
 	u.lock.Lock()
 	defer u.lock.Unlock()
 
-	reloading := u.IsReloading()
-	if reloading {
-		return fmt.Errorf("app is already reloading, cannot enable auto updates until reloading complete")
-	}
 	enabled, err := u.IsAutoUpdateEnabled()
 	if err != nil {
 		return fmt.Errorf("unable to determine if updates already enabled: %w", err)
@@ -181,15 +140,12 @@ func (u *UpdaterConf) EnableAutoUpdates() error {
 	return nil
 }
 
-// DisableAutoUpdate disables auto updates, backing up the active configuration file
+// DisableAutoUpdate disables auto updates, backs up the active configuration
+// file, and triggers a reload.
 func (u *UpdaterConf) DisableAutoUpdate() error {
 	u.lock.Lock()
 	defer u.lock.Unlock()
 
-	reloading := u.IsReloading()
-	if reloading {
-		return fmt.Errorf("app is already reloading, cannot disable auto updates until reloading complete")
-	}
 	enabled, err := u.IsAutoUpdateEnabled()
 	if err != nil {
 		return fmt.Errorf("unable to determine if updates already enabled: %w", err)
@@ -317,21 +273,6 @@ func (u *UpdaterConf) saveConfig(dto map[string]interface{}) error {
 	return ioutil.WriteFile(filePath, file, u.perm)
 }
 
-// deleteReloadFile cleans up stale reload signals during updater initialization.
-// In observe mode, signals are preserved so that concurrent user sessions can finish detecting and applying the update.
-func (u *UpdaterConf) deleteReloadFile() error {
-	if u.reloadMode == config.ReloadObserve {
-		// Preserve the active update signal for remaining user sessions.
-		return nil
-	}
-	reloadFilePath := u.getReloadFilePath()
-
-	if !osutils.FileExists(reloadFilePath) {
-		return nil
-	}
-	return os.Remove(reloadFilePath)
-}
-
 // creates a backup config file for reference
 func (u *UpdaterConf) backupServiceConfigIfRequired() error {
 	destinationFile := u.getBackupServiceConfigPath()
@@ -353,11 +294,5 @@ func (u *UpdaterConf) backupServiceConfigIfRequired() error {
 // reloadApp signals running services and user sessions to reload following a
 // configuration change or update.
 func (u *UpdaterConf) reloadApp() error {
-	filePath := u.getReloadFilePath()
-	if err := ioutil.WriteFile(filePath, []byte{}, u.perm); err != nil {
-		return err
-	}
-	// Refresh the modification timestamp to broadcast the reload signal across all active user sessions uniformly.
-	now := time.Now()
-	return os.Chtimes(filePath, now, now)
+	return reloadfile.Request(u.getReloadFilePath(), u.perm)
 }

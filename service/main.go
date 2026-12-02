@@ -22,6 +22,7 @@ import (
 	"github.com/papercutsoftware/silver/lib/pathutils"
 	"github.com/papercutsoftware/silver/service/cmdutil"
 	"github.com/papercutsoftware/silver/service/config"
+	"github.com/papercutsoftware/silver/service/reloadfile"
 	"github.com/papercutsoftware/silver/service/svcutil"
 	"github.com/robfig/cron"
 )
@@ -299,7 +300,7 @@ func (o *osService) Start(s service.Service) error {
 
 	reloadFile := o.ctx.conf.ServiceConfig.ReloadFile
 	mode := reloadModeFor(o.ctx.conf)
-	reload := newReloadSignal(reloadFile, mode)
+	reload := reloadfile.NewWatcher(reloadFile, mode)
 	o.ctx.logger.Printf("Watching reload file '%s' in %s mode.", reloadFile, mode)
 
 	doStart(o.ctx)
@@ -366,14 +367,11 @@ func doStop(ctx *context) {
 	ctx.runningGroup.Wait()
 }
 
-// reloadModeFor selects the reload coordination strategy appropriate for the service configuration.
-// Multi-user (AllUsers) services observe broadcast signals across shared sessions,
-// while standard services consume signals exclusively.
-func reloadModeFor(conf *config.Config) config.ReloadMode {
+func reloadModeFor(conf *config.Config) reloadfile.Mode {
 	if isAllUsersService(conf) {
-		return config.ReloadObserve
+		return reloadfile.Observe
 	}
-	return config.ReloadConsume
+	return reloadfile.Consume
 }
 
 // isAllUsersService is a placeholder until Silver has a ServiceLevel setting.
@@ -381,7 +379,7 @@ func isAllUsersService(conf *config.Config) bool {
 	return false
 }
 
-func watchForReload(ctx *context, reload reloadSignal) {
+func watchForReload(ctx *context, reload reloadfile.Watcher) {
 	for {
 		// FIXME: File system notification rather than polling?
 		time.Sleep(defaultRefreshPoll)
