@@ -435,6 +435,50 @@ func TestReloadSignal_PassiveStatErrorReturnsFalseAndKeepsBaseline(t *testing.T)
 	})
 }
 
+func TestReloadSignal_PassiveConstructorStatError_FirstPollSetsBaseline(t *testing.T) {
+	skipIfPermissionsUnenforced(t)
+
+	cases := []struct {
+		name      string
+		before    *time.Time // .reload mtime before start; nil: absent
+		after     *time.Time // .reload written after the constructor; nil: not written
+		wantFirst bool
+	}{
+		{name: "left over from before start", before: &mtime1, wantFirst: false},
+		{name: "absent", wantFirst: false},
+		{name: "written after start", after: timePtr(time.Now().Add(time.Hour)), wantFirst: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, path := reloadPath(t)
+			if tc.before != nil {
+				writeReloadFile(t, path, *tc.before)
+			}
+			unlock := lockDir(t, dir, 0)
+			r := newReloadSignal(path, true)
+			unlock()
+			if tc.after != nil {
+				writeReloadFile(t, path, *tc.after)
+			}
+
+			if got := r.Poll(); got != tc.wantFirst {
+				t.Fatalf("first Poll() = %v, want %v", got, tc.wantFirst)
+			}
+			if got := r.Poll(); got {
+				t.Fatal("second Poll() = true, want false")
+			}
+			// Once set, the baseline behaves as usual: any later change fires,
+			// even to an mtime older than the service start.
+			writeReloadFile(t, path, mtime3)
+			if got := r.Poll(); !got {
+				t.Fatal("Poll() after a later change = false, want true")
+			}
+		})
+	}
+}
+
+func timePtr(t time.Time) *time.Time { return &t }
+
 func TestReloadSignal_ActiveStatErrorReturnsFalse(t *testing.T) {
 	skipIfPermissionsUnenforced(t)
 

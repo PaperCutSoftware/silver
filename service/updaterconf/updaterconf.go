@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/papercutsoftware/silver/lib/osutils"
 	"github.com/papercutsoftware/silver/service/config"
@@ -25,6 +26,10 @@ const (
 	startupTasksKey   = "StartupTasks"
 	scheduledTasksKey = "ScheduledTasks"
 	pathKey           = "Path"
+
+	// passiveReloadWindow is how long after .reload is touched a passive-mode
+	// reload counts as in progress: a few of the service's 10s reload polls.
+	passiveReloadWindow = 30 * time.Second
 )
 
 type UpdaterConf struct {
@@ -34,7 +39,19 @@ type UpdaterConf struct {
 	versionFilename      string      // Filename storing version information .version by default
 	backupFilePrefix     string      // The prefix to use for backup files
 	perm                 os.FileMode // Permission to use for all created files
+	passiveReload        bool        // .reload is never consumed; see PassiveReload
 	lock                 sync.Mutex
+}
+
+// CreateOption configures an UpdaterConf before Create touches the filesystem.
+type CreateOption func(*UpdaterConf)
+
+// PassiveReload is an update configuration where there may be multiple Silver
+// instances for a single Autoupdater. e.g. AllUsers services.
+// In this configuration, the .reload file isn't consumed, but rather watched
+// by the consumers for changes.
+func PassiveReload() CreateOption {
+	return func(u *UpdaterConf) { u.passiveReload = true }
 }
 
 // Create creates UpdaterConf based on service location parameters.
@@ -42,6 +59,7 @@ func Create(
 	silverDir string,
 	silverConfigFilename string,
 	updaterFilename string,
+	opts ...CreateOption,
 ) (*UpdaterConf, error) {
 	if silverDir == "" || silverConfigFilename == "" {
 		return nil, errors.New("missing Silver service arguments")
@@ -57,6 +75,9 @@ func Create(
 		versionFilename:      ".version",
 		backupFilePrefix:     "backup-",
 		perm:                 0600,
+	}
+	for _, opt := range opts {
+		opt(u)
 	}
 
 	err := u.deleteReloadFile()
@@ -95,9 +116,18 @@ func (u *UpdaterConf) CurrentVersion() string {
 }
 
 // IsReloading returns if the reloading flag been set to instruct service reload in progress.
+// In passive mode, the file is never deleted, so check the last modified time instead.
 func (u *UpdaterConf) IsReloading() bool {
 	reloadFilePath := u.getReloadFilePath()
-	return osutils.FileExists(reloadFilePath)
+	if !u.passiveReload {
+		return osutils.FileExists(reloadFilePath)
+	}
+	info, err := os.Stat(reloadFilePath)
+	if err != nil {
+		return false
+	}
+	age := time.Since(info.ModTime())
+	return age > -passiveReloadWindow && age < passiveReloadWindow
 }
 
 func (u *UpdaterConf) getFilePath(filename string) string {
@@ -286,6 +316,10 @@ func (u *UpdaterConf) saveConfig(dto map[string]interface{}) error {
 }
 
 func (u *UpdaterConf) deleteReloadFile() error {
+	if u.passiveReload {
+		// don't remove the .reload file if we're a passive updater
+		return nil
+	}
 	reloadFilePath := u.getReloadFilePath()
 
 	if !osutils.FileExists(reloadFilePath) {
@@ -315,5 +349,14 @@ func (u *UpdaterConf) backupServiceConfigIfRequired() error {
 // reloadApp triggers a service reload
 func (u *UpdaterConf) reloadApp() error {
 	filePath := u.getReloadFilePath()
-	return ioutil.WriteFile(filePath, []byte{}, u.perm)
+	if err := ioutil.WriteFile(filePath, []byte{}, u.perm); err != nil {
+		return err
+	}
+	if !u.passiveReload {
+		return nil
+	}
+
+	// set mtime explicitly rather than assuming platform behaviour
+	now := time.Now()
+	return os.Chtimes(filePath, now, now)
 }

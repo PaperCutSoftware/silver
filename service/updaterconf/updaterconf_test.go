@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestUpdateDisableEnableRoundTrip(t *testing.T) {
@@ -197,5 +198,125 @@ func TestCreateArgs(t *testing.T) {
 				t.Errorf("Create expected to return non nil")
 			}
 		})
+	}
+}
+
+// --- passive reload ------------------------------------------------------------
+
+// passiveFixture creates a silver dir holding an auto-update-enabled config.
+func passiveFixture(t *testing.T) (silverDir, confPath, reloadPath string) {
+	t.Helper()
+	silverDir = t.TempDir()
+	confPath = filepath.Join(silverDir, "silver.conf")
+	conf := `{
+	"ServiceDescription": {"DisplayName": "Passive Service"},
+	"Services": [{"Path": "simple-server.exe"}],
+	"StartupTasks": [{"Path": "my-updater.exe", "Args": ["https://example.invalid/check"]}]
+}`
+	if err := osutils.WriteFileString(confPath, conf, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return silverDir, confPath, filepath.Join(silverDir, config.ReloadFileName)
+}
+
+// writeReload writes an empty .reload whose mtime is now minus age
+// (a negative age gives a future mtime).
+func writeReload(t *testing.T, path string, age time.Duration) {
+	t.Helper()
+	if err := os.WriteFile(path, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	mt := time.Now().Add(-age)
+	if err := os.Chtimes(path, mt, mt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCreate_ReloadFileHandlingByMode(t *testing.T) {
+	cases := []struct {
+		name     string
+		opts     []updaterconf.CreateOption
+		wantKept bool
+	}{
+		{name: "active deletes stale .reload", wantKept: false},
+		{name: "passive keeps .reload", opts: []updaterconf.CreateOption{updaterconf.PassiveReload()}, wantKept: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, conf, reload := passiveFixture(t)
+			writeReload(t, reload, time.Hour)
+			if _, err := updaterconf.Create(dir, conf, "my-updater", tc.opts...); err != nil {
+				t.Fatalf("Create() = %v", err)
+			}
+			if got := osutils.FileExists(reload); got != tc.wantKept {
+				t.Errorf(".reload exists after Create() = %v, want %v", got, tc.wantKept)
+			}
+		})
+	}
+}
+
+func TestIsReloading_Passive(t *testing.T) {
+	cases := []struct {
+		name      string
+		noFile    bool
+		reloadAge time.Duration
+		want      bool
+	}{
+		{name: "no file", noFile: true, want: false},
+		{name: "left over from an earlier update", reloadAge: time.Hour, want: false},
+		{name: "just written", reloadAge: 0, want: true},
+		{name: "far future mtime (clock skew)", reloadAge: -time.Hour, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, conf, reload := passiveFixture(t)
+			if !tc.noFile {
+				writeReload(t, reload, tc.reloadAge)
+			}
+			u, err := updaterconf.Create(dir, conf, "my-updater", updaterconf.PassiveReload())
+			if err != nil {
+				t.Fatalf("Create() = %v", err)
+			}
+			if got := u.IsReloading(); got != tc.want {
+				t.Errorf("IsReloading() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// With a .reload left over from an earlier update, passive toggles must work
+// and must signal a reload by moving the file's mtime.
+func TestToggleAutoUpdates_PassiveWithLeftoverReload(t *testing.T) {
+	dir, conf, reload := passiveFixture(t)
+	writeReload(t, reload, time.Hour)
+	u, err := updaterconf.Create(dir, conf, "my-updater", updaterconf.PassiveReload())
+	if err != nil {
+		t.Fatalf("Create() = %v", err)
+	}
+
+	steps := []struct {
+		name   string
+		toggle func() error
+	}{
+		{"disable", u.DisableAutoUpdate},
+		{"enable", u.EnableAutoUpdates},
+	}
+	for _, s := range steps {
+		// Age the file again so each step starts from a leftover .reload.
+		old := time.Now().Add(-time.Hour)
+		writeReload(t, reload, time.Hour)
+		if err := s.toggle(); err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		info, err := os.Stat(reload)
+		if err != nil {
+			t.Fatalf("%s: .reload missing after toggle: %v", s.name, err)
+		}
+		if !info.ModTime().After(old.Add(time.Minute)) {
+			t.Errorf("%s: .reload mtime = %v, want it refreshed to about now", s.name, info.ModTime())
+		}
+		if !u.IsReloading() {
+			t.Errorf("%s: IsReloading() = false right after toggle, want true", s.name)
+		}
 	}
 }
