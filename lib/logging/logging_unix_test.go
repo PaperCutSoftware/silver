@@ -5,15 +5,37 @@ package logging
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 )
 
+// umaskModifier serializes tests that change the process-wide umask, so they can coexist
+// with tests that use t.Parallel().
+type umaskModifier struct {
+	sync.Mutex
+	original int
+}
+
+var processUmask umaskModifier
+
+// modifyUmask clears the umask until Revert is called.
+func modifyUmask() *umaskModifier {
+	processUmask.Lock()
+	processUmask.original = syscall.Umask(0)
+	return &processUmask
+}
+
+func (m *umaskModifier) Revert() {
+	syscall.Umask(m.original)
+	m.Unlock()
+}
+
 func TestFileLoggerWithDirPerm_CreatedDirPerms(t *testing.T) {
 	// Clear the umask so the created dirs get exactly perm; otherwise e.g. umask 077 turns 0755
-	// into 0700. Umask is process-wide, so this test must not run in parallel.
-	orig := syscall.Umask(0)
-	defer syscall.Umask(orig)
+	// into 0700.
+	u := modifyUmask()
+	defer u.Revert()
 
 	for _, perm := range []os.FileMode{0o700, 0o755} {
 		t.Run(perm.String(), func(t *testing.T) {
