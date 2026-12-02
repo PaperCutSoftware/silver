@@ -131,7 +131,7 @@ func osServiceControl(ctx *context) int {
 	}
 
 	if len(os.Args) > 1 && os.Args[1] != "run" {
-		err = service.Control(svc, os.Args[1])
+		err = service.Control(svc, controlAction(os.Args[1]))
 		if err != nil {
 			fmt.Printf("ERROR: Invalid service command: %v\n", err)
 			return 1
@@ -183,18 +183,29 @@ func printUsage(svcDisplayName, svcDesc string) {
 		serviceName())
 	fmt.Printf("%s\n\n", svcDesc)
 	fmt.Printf("Usage:\n")
-	fmt.Printf("%s [install|uninstall|start|stop|startall|stopall|command|validate|run|version|help] [command-name]\n", exeName())
-	fmt.Printf("  install   - Install the service.\n")
-	fmt.Printf("  uninstall - Remove/uninstall the service.\n")
-	fmt.Printf("  start     - Start an installed service.\n")
-	fmt.Printf("  stop      - Stop an installed service.\n")
-	fmt.Printf("  startall  - Start the service for every logged-in user (allusers level, root).\n")
-	fmt.Printf("  stopall   - Stop the service for every logged-in user (allusers level, root).\n")
-	fmt.Printf("  validate  - Test the configuration file.\n")
-	fmt.Printf("  run       - Run service on in command-line mode.\n")
-	fmt.Printf("  command   - Run a command [command-name].\n")
-	fmt.Printf("  version   - Display version and target OS/architecture.\n")
-	fmt.Printf("  help      - This usage message.\n")
+	fmt.Printf("%s [install|uninstall|start|stop|startallusers|stopallusers|command|validate|run|version|help] [command-name]\n", exeName())
+	fmt.Printf("  install       - Install the service.\n")
+	fmt.Printf("  uninstall     - Remove/uninstall the service.\n")
+	fmt.Printf("  start         - Start an installed service.\n")
+	fmt.Printf("  stop          - Stop an installed service.\n")
+	fmt.Printf("  startallusers - Start the service for every logged-in user (allusers level, root).\n")
+	fmt.Printf("  stopallusers  - Stop the service for every logged-in user (allusers level, root).\n")
+	fmt.Printf("  validate      - Test the configuration file.\n")
+	fmt.Printf("  run           - Run service on in command-line mode.\n")
+	fmt.Printf("  command       - Run a command [command-name].\n")
+	fmt.Printf("  version       - Display version and target OS/architecture.\n")
+	fmt.Printf("  help          - This usage message.\n")
+}
+
+// controlAction maps Silver's CLI action names to the kardianos service.Control actions.
+func controlAction(action string) string {
+	switch action {
+	case "startallusers":
+		return service.AllUsersControlAction[0] // "startall"
+	case "stopallusers":
+		return service.AllUsersControlAction[1] // "stopall"
+	}
+	return action
 }
 
 func loadConf() (conf *config.Config, err error) {

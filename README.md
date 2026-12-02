@@ -407,6 +407,7 @@ While delivering manifests over a secure HTTPS connection is a fundamental first
 * `service.exe uninstall`: Removes the service.  
 * `service.exe start`: Starts the service.  
 * `service.exe stop`: Stops the service.  
+* `service.exe startallusers` / `service.exe stopallusers`: Starts or stops the service for every logged-in user. Only for `"allusers"` services, and must be run as root.  
 * `service.exe run`: Runs the application in the foreground (useful for debugging).  
 * `service.exe validate`: Parses and validates the configuration file.  
 * `service.exe command <command-name> [args...]`: Executes a command defined in the `Commands` section of the config.
