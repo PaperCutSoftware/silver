@@ -93,7 +93,7 @@ func setup(path, owner, version string, logger *log.Logger) {
 // rotateCrashLog shifts path to path.1, path.1 to path.2 and so on, if
 // maxSize is reached
 func rotateCrashLog(path string, maxSize int64, maxBackups int) (rotated bool, err error) {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -122,7 +122,7 @@ func rotateCrashLog(path string, maxSize int64, maxBackups int) (rotated bool, e
 func enableCrashOutput(path, owner, version string, logger *log.Logger) {
 	// Every goroutine will dump their stack and values, so make sure it's
 	// unreadable by others by default
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	f, err := openPlainFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		logger.Printf("WARNING: Unable to open crash log %s: %v", path, err)
 		return
@@ -137,7 +137,7 @@ func enableCrashOutput(path, owner, version string, logger *log.Logger) {
 		logger.Printf("WARNING: Unable to write start marker to crash log %s: %v", path, err)
 	}
 	if owner != "" {
-		if err := changeOwnerFunc(path, owner); err != nil {
+		if err := changeOwnerFunc(f, owner); err != nil {
 			logger.Printf("WARNING: Unable to set owner of crash log %s: %v", path, err)
 		}
 	}
@@ -148,6 +148,35 @@ func enableCrashOutput(path, owner, version string, logger *log.Logger) {
 	}
 	debug.SetTraceback("all")
 	logger.Printf("Crash output enabled: %s", path)
+}
+
+// openPlainFile opens path only if it is a regular file with no other names.
+// Silver often runs as root or SYSTEM, so anyone able to write to the crash
+// log's directory could otherwise use a link to make Silver append to, or hand
+// ownership of, a file of their choosing.
+func openPlainFile(path string, flag int, perm os.FileMode) (*os.File, error) {
+	f, err := os.OpenFile(path, flag|safeOpenFlags, perm)
+	if err != nil {
+		if fi, lerr := os.Lstat(path); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s is a symbolic link; the crash log must be a regular file", path)
+		}
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil {
+		switch {
+		// Windows can report directories as Size 0, so check the type explicitly.
+		case !fi.Mode().IsRegular():
+			err = fmt.Errorf("%s is not a regular file", path)
+		case hardLinkCount(fi) > 1:
+			err = fmt.Errorf("%s has other hard links; the crash log must be a regular file", path)
+		}
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 func reportEarlyTermination(path string, logger *log.Logger) {
@@ -164,7 +193,7 @@ func reportEarlyTermination(path string, logger *log.Logger) {
 
 // previousRunCrashed reports whether a crash occurred since the last start
 func previousRunCrashed(path string) (crashed bool, crashTime time.Time, err error) {
-	f, err := os.Open(path)
+	f, err := openPlainFile(path, os.O_RDONLY, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, time.Time{}, nil
 	}
@@ -176,11 +205,6 @@ func previousRunCrashed(path string) (crashed bool, crashTime time.Time, err err
 	info, err := f.Stat()
 	if err != nil {
 		return false, time.Time{}, err
-	}
-	// Ensure the path is a regular file.
-	// Windows can report directories as Size 0, which will fall through below.
-	if !info.Mode().IsRegular() {
-		return false, time.Time{}, fmt.Errorf("%s is not a regular file", path)
 	}
 	size := info.Size()
 	if size == 0 {

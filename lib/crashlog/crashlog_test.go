@@ -60,9 +60,9 @@ func stubOwner(t *testing.T, ret error) *ownerCall {
 	t.Helper()
 	oc := &ownerCall{}
 	old := changeOwnerFunc
-	changeOwnerFunc = func(name, owner string) error {
+	changeOwnerFunc = func(f *os.File, owner string) error {
 		oc.called = true
-		oc.name = name
+		oc.name = f.Name()
 		oc.owner = owner
 		return ret
 	}
@@ -125,6 +125,30 @@ func skipIfPermsIgnored(t *testing.T) {
 	}
 }
 
+// skipOnWindows skips tests of protections that exist only on Unix.
+func skipOnWindows(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("not protected against on Windows")
+	}
+}
+
+// mkfifo creates a named pipe; nil where unsupported. Set by a Unix test file.
+var mkfifo func(path string) error
+
+// linkTarget is the content of a file that a link at the crash log path points to.
+const linkTarget = "not the crash log\n"
+
+// writeLinkTarget writes linkTarget to the file "target" beside path, and returns its path.
+func writeLinkTarget(t *testing.T, path string) string {
+	t.Helper()
+	target := filepath.Join(filepath.Dir(path), "target")
+	if err := os.WriteFile(target, []byte(linkTarget), 0644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	return target
+}
+
 // testVersion is the build version passed to setup by these tests.
 const testVersion = "1.2.3-test"
 
@@ -174,6 +198,7 @@ func TestSetup(t *testing.T) {
 		setup        func(t *testing.T, path string)
 		wantFiles    map[string]string // suffix -> content; for "" the content before the start header. nil means {"": existing}
 		missingDir   bool
+		refused      bool // the crash log is not opened, and any "target" file beside it is left unchanged
 		ownerErr     error
 		redirectErr  error
 		defaultStub  bool // rely on TestMain's stub instead of stubbing here
@@ -289,6 +314,55 @@ func TestSetup(t *testing.T) {
 			wantLog:      []string{"WARNING: Unable to read crash log <path>: ", enabled},
 			notLog:       []string{"terminated early"},
 		},
+		{
+			name:  "symbolic link refused",
+			owner: "svc_user",
+			setup: func(t *testing.T, path string) {
+				skipOnWindows(t)
+				if err := os.Symlink(writeLinkTarget(t, path), path); err != nil {
+					t.Fatalf("Symlink: %v", err)
+				}
+			},
+			refused: true,
+			wantLog: []string{
+				"WARNING: Unable to read crash log <path>: <path> is a symbolic link",
+				"WARNING: Unable to open crash log <path>: <path> is a symbolic link",
+			},
+			notLog: []string{"Crash output enabled"},
+		},
+		{
+			name:  "hard link refused",
+			owner: "svc_user",
+			setup: func(t *testing.T, path string) {
+				skipOnWindows(t)
+				if err := os.Link(writeLinkTarget(t, path), path); err != nil {
+					t.Fatalf("Link: %v", err)
+				}
+			},
+			refused: true,
+			wantLog: []string{
+				"WARNING: Unable to read crash log <path>: <path> has other hard links",
+				"WARNING: Unable to open crash log <path>: <path> has other hard links",
+			},
+			notLog: []string{"Crash output enabled"},
+		},
+		{
+			name: "named pipe refused without hanging",
+			setup: func(t *testing.T, path string) {
+				if mkfifo == nil {
+					t.Skip("named pipes are not supported here")
+				}
+				if err := mkfifo(path); err != nil {
+					t.Fatalf("mkfifo: %v", err)
+				}
+			},
+			refused: true,
+			wantLog: []string{
+				"WARNING: Unable to read crash log <path>: <path> is not a regular file",
+				"WARNING: Unable to open crash log <path>: ",
+			},
+			notLog: []string{"Crash output enabled"},
+		},
 	}
 
 	for _, tc := range tests {
@@ -351,6 +425,13 @@ func TestSetup(t *testing.T) {
 				t.Errorf("expected owner change (%q, %q), got (%q, %q)", path, tc.owner, oc.name, oc.owner)
 			}
 
+			if tc.refused {
+				target := filepath.Join(dir, "target")
+				if got, err := os.ReadFile(target); err == nil && string(got) != linkTarget {
+					t.Errorf("expected %s unchanged, got %q", target, got)
+				}
+				return
+			}
 			if tc.missingDir {
 				if _, err := os.Stat(path); err == nil {
 					t.Errorf("expected crash log %s not to exist", path)

@@ -8,8 +8,8 @@ import (
 	"strconv"
 )
 
-// changeOwner gives the file at name to the user owner.
-func changeOwner(name, owner string) error {
+// changeOwner gives the open file f to the user owner.
+func changeOwner(f *os.File, owner string) error {
 	u, err := user.Lookup(owner)
 	if err != nil {
 		return err
@@ -22,5 +22,5 @@ func changeOwner(name, owner string) error {
 	if err != nil {
 		return err
 	}
-	return os.Chown(name, uid, gid)
+	return f.Chown(uid, gid)
 }
