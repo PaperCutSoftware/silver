@@ -1,6 +1,3 @@
-//go:build windows
-// +build windows
-
 package crashlog
 
 // changeOwner is a no-op on Windows.
