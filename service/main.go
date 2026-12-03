@@ -307,12 +307,7 @@ type osService struct {
 func (o *osService) Start(s service.Service) error {
 	msg := fmt.Sprintf("Service '%s' started.", serviceName())
 	o.ctx.logger.Print(msg)
-	sysLogger, err := s.Logger(nil)
-	if err == nil {
-		_ = sysLogger.Info(msg)
-	} else {
-		_, _ = fmt.Fprintf(os.Stderr, "ERROR: Creating sysLogger %v\n", err)
-	}
+	logToSystem(s, msg)
 
 	proxy := os.Getenv("SILVER_HTTP_PROXY")
 	if proxy != "" {
@@ -354,13 +349,24 @@ func (o *osService) Stop(s service.Service) error {
 	msg := fmt.Sprintf("Stopped '%s' service.", serviceName())
 	o.ctx.logger.Print(msg)
 
-	sysLogger, err := s.Logger(nil)
-	if err == nil {
-		_ = sysLogger.Info(msg)
-	} else {
-		_, _ = fmt.Fprintf(os.Stderr, "ERROR: Creating sysLogger %v\n", err)
-	}
+	logToSystem(s, msg)
 	return nil
+}
+
+// logToSystem also sends msg to the OS service log (Event Log, syslog). It is
+// skipped when Silver is not run by a service manager: the console logger used
+// then writes to the original stderr, which is the crash log on Unix when
+// CrashLogFile is set, and the message is already in Silver's log.
+func logToSystem(s service.Service, msg string) {
+	if service.Interactive() {
+		return
+	}
+	sysLogger, err := s.Logger(nil)
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "ERROR: Creating sysLogger %v\n", err)
+		return
+	}
+	_ = sysLogger.Info(msg)
 }
 
 func stopFileName(ctx *context) string {

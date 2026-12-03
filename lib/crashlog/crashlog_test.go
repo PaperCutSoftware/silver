@@ -33,12 +33,12 @@ type redirectCall struct {
 	file   *os.File
 }
 
-// stubRedirect replaces redirectStderr for the duration of the test.
+// stubRedirect replaces setCrashOutputFunc for the duration of the test.
 func stubRedirect(t *testing.T, ret error) *redirectCall {
 	t.Helper()
 	rc := &redirectCall{}
-	old := redirectStderr
-	redirectStderr = func(f *os.File) error {
+	old := setCrashOutputFunc
+	setCrashOutputFunc = func(f *os.File) error {
 		rc.called = true
 		rc.file = f
 		if f != nil {
@@ -46,7 +46,7 @@ func stubRedirect(t *testing.T, ret error) *redirectCall {
 		}
 		return ret
 	}
-	t.Cleanup(func() { redirectStderr = old })
+	t.Cleanup(func() { setCrashOutputFunc = old })
 	return rc
 }
 
@@ -186,9 +186,10 @@ func checkHeaderAppended(t *testing.T, name, got, prefix string, after, before t
 }
 
 func TestSetup(t *testing.T) {
-	full := strings.Repeat("x", crashLogMaxSize)
+	const cleanHeader = "\n--- Silver started at 2024-01-02T03:04:05Z (pid 1, version 1.2.3) ---\n"
+	full := strings.Repeat("x", crashLogRotateSize-len(cleanHeader)) + cleanHeader
 	crash := "panic: boom\n\ngoroutine 1 [running]:\nmain.main()\n"
-	fullCrash := "panic: boom\n" + strings.Repeat("x", crashLogMaxSize-len("panic: boom\n")-1) + "\n"
+	fullCrash := "panic: boom\n" + strings.Repeat("x", crashLogRotateSize-len("panic: boom\n")-1) + "\n"
 	setMTime := func(t *testing.T, path string) { setCrashMTime(t, path) }
 	const enabled = "Crash output enabled: <path>"
 	tests := []struct {
@@ -286,8 +287,8 @@ func TestSetup(t *testing.T) {
 			notLog:       []string{"WARNING"},
 		},
 		{
-			name:         "start header after crash, then stray stderr",
-			existing:     crash + "\n--- Silver started at 2024-01-02T03:04:05Z (pid 42) ---\nERROR: Invalid config\n",
+			name:         "start header after crash",
+			existing:     crash + "\n--- Silver started at 2024-01-02T03:04:05Z (pid 42) ---\n",
 			wantRedirect: true,
 			wantLog:      []string{enabled},
 			notLog:       []string{"WARNING", "INFO", "terminated early"},
@@ -411,10 +412,10 @@ func TestSetup(t *testing.T) {
 
 			if rc != nil {
 				if rc.called != tc.wantRedirect {
-					t.Errorf("redirectStderr called = %v, want %v", rc.called, tc.wantRedirect)
+					t.Errorf("setCrashOutputFunc called = %v, want %v", rc.called, tc.wantRedirect)
 				}
 				if rc.called && (rc.file == nil || filepath.Clean(rc.name) != filepath.Clean(path)) {
-					t.Errorf("expected redirectStderr to receive open file %q, got %q", path, rc.name)
+					t.Errorf("expected setCrashOutputFunc to receive open file %q, got %q", path, rc.name)
 				}
 			}
 
@@ -475,17 +476,12 @@ func TestPreviousRunCrashed(t *testing.T) {
 	}
 	marker := startMarker(fixed, 1234, "1.2.3")
 	const header = "--- Silver started at 2024-01-02T03:04:05Z (pid 1) ---"
-
-	const win = crashLogMaxSize
-	// The window (last win bytes) starts at the "p" of "panic: foo", in the
-	// middle of the line "xyz panic: foo".
-	tail := "panic: foo\n" + strings.Repeat("a", win-len("panic: foo\n")-1) + "\n"
-	cutMidLine := "header\nxyz " + tail
-	// A traceback longer than the window: its panic line falls outside.
-	longTrace := marker + "panic: boom\n\n" + strings.Repeat("\tmain.frame()\n", win/len("\tmain.frame()\n")+10) +
-		"goroutine 7 [running]:\n\tmain.g()\n"
-	// A header outside the window, then a crash inside it.
-	oldMarkerThenCrash := marker + strings.Repeat("b", win) + "\npanic: late\n"
+	// Longest realistic header: widest timestamp offset, pid and version.
+	longest := startMarker(time.Date(2024, time.January, 2, 3, 4, 5, 0, time.FixedZone("", -12*3600)), 2147483647, "10.20.300-rc.12+build.4567")
+	if len(longest) > crashLookbackBytes/2 {
+		t.Errorf("start header is %d bytes, too close to crashLookback (%d)", len(longest), crashLookbackBytes)
+	}
+	big := strings.Repeat("x", 4*crashLookbackBytes) + "\n"
 
 	tests := []struct {
 		name    string
@@ -497,31 +493,22 @@ func TestPreviousRunCrashed(t *testing.T) {
 	}{
 		{name: "missing file", noFile: true},
 		{name: "empty file", content: ""},
+		{name: "only newlines", content: "\n\r\n\n"},
 		{name: "header only", content: marker},
-		{name: "stray stderr only", content: "ERROR: Invalid config\nsomething else\n"},
-		{name: "crash with no header", content: "panic: boom\n\ngoroutine 1 [running]:\nmain.main()\n", want: true},
+		{name: "longest header only", content: longest},
+		{name: "header without trailing newline", content: "panic: boom\n" + header},
+		{name: "CRLF header", content: "panic: boom\r\n" + header + "\r\n\r\n"},
 		{name: "crash followed by header", content: "panic: boom\n\ngoroutine 1 [running]:\n" + marker},
 		{name: "header with unvalidated contents", content: "panic: boom\n--- Silver started at not-a-time ---\n"},
-		{name: "header followed by stray stderr", content: "panic: boom\n" + marker + "ERROR: Invalid config\n"},
+		{name: "header at end of file larger than lookback", content: big + marker},
+		{name: "header after several crashes", content: marker + "panic: a\n" + marker + "panic: b\n" + marker},
+		{name: "crash with no header", content: "panic: boom\n\ngoroutine 1 [running]:\nmain.main()\n", want: true},
 		{name: "header followed by crash", content: marker + "panic: boom\n", want: true},
-		{name: "crash after the last of several headers", content: marker + "panic: a\n" + marker + "panic: b\n" + marker + "fatal error: c\n", want: true},
-		{name: "crash before the last of several headers", content: marker + "panic: a\n" + marker + "ERROR: x\n"},
-		{name: "fatal error line", content: "fatal error: sync: unlock of unlocked mutex\n", want: true},
-		{name: "goroutine header only", content: "goroutine 1 [running]:\n", want: true},
-		{name: "multi-digit goroutine header", content: "goroutine 1234 [chan receive]:\n", want: true},
-		{name: "goroutine without number", content: "goroutine x [running]:\ngoroutine [running]:\n"},
-		{name: "crash text not at line start", content: "log: panic: boom\n  fatal error: x\n goroutine 1 [running]:\n"},
-		{name: "panic without colon space", content: "panicking\npanic:boom\n"},
+		{name: "crash without trailing newline", content: marker + "panic: boom", want: true},
+		{name: "header followed by other output", content: marker + "gc 1 @0.001s 2%: ...\n", want: true},
+		{name: "crash longer than lookback", content: marker + "panic: boom\n" + big, want: true},
 		{name: "indented header does not count", content: "panic: boom\n " + header + "\n", want: true},
 		{name: "old restart marker does not count", content: "panic: boom\n--- Silver restarted at 2024-01-02T03:04:05Z ---\n", want: true},
-		{name: "CRLF crash", content: header + "\r\npanic: boom\r\n\r\ngoroutine 1 [running]:\r\n", want: true},
-		{name: "CRLF crash followed by header", content: "panic: boom\r\n" + header + "\r\n"},
-		{name: "crash without trailing newline", content: marker + "panic: boom", want: true},
-		{name: "header without trailing newline", content: "panic: boom\n" + header},
-		{name: "window cut mid-line before panic", content: cutMidLine},
-		{name: "window exactly whole file starting with panic", content: tail, want: true},
-		{name: "traceback longer than window", content: longTrace, want: true},
-		{name: "header outside window then crash", content: oldMarkerThenCrash, want: true},
 		{name: "read error", dir: true, wantErr: true},
 	}
 
@@ -568,8 +555,8 @@ func TestPreviousRunCrashed(t *testing.T) {
 }
 
 func TestRotateCrashLog(t *testing.T) {
-	if crashLogMaxSize != 1<<20 || crashLogMaxBackups != 2 {
-		t.Errorf("crashLogMaxSize = %d, crashLogMaxBackups = %d; want %d, 2", crashLogMaxSize, crashLogMaxBackups, 1<<20)
+	if crashLogRotateSize != 10<<20 || crashLogMaxBackups != 2 {
+		t.Errorf("crashLogRotateSize = %d, crashLogMaxBackups = %d; want %d, 2", crashLogRotateSize, crashLogMaxBackups, 10<<20)
 	}
 
 	const maxSize = 10

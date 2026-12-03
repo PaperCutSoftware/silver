@@ -10,7 +10,7 @@ import (
 // into crash-helper mode (see TestHelperCrash).
 const crashHelperEnv = "SILVER_CRASH_HELPER"
 
-var errRedirectNotStubbed = errors.New("redirectStderr not stubbed in test")
+var errRedirectNotStubbed = errors.New("setCrashOutputFunc not stubbed in test")
 
 // helperModes maps an environment variable to a subprocess body that runs
 // instead of the tests when the variable is set. Platform test files add more.
@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 	// Prevent unit tests from redirecting the test runner's standard error.
 	// Only isolated crash subprocesses should perform real redirection.
 	if os.Getenv(crashHelperEnv) == "" {
-		redirectStderr = func(f *os.File) error { return errRedirectNotStubbed }
+		setCrashOutputFunc = func(f *os.File) error { return errRedirectNotStubbed }
 	}
 	os.Exit(m.Run())
 }

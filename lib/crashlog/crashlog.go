@@ -12,29 +12,27 @@
 package crashlog
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
-	"regexp"
 	"runtime/debug"
 	"strconv"
-	"strings"
 	"time"
 )
 
 const (
-	crashLogMaxSize    = 1 << 20
+	crashLogRotateSize = 10 << 20
 	crashLogMaxBackups = 2
 	startHeaderPrefix  = "--- Silver started at "
 	startHeaderSuffix  = " ---"
+	crashLookbackBytes = 256
 )
 
-var goroutineHeaderRe = regexp.MustCompile(`^goroutine \d+ \[`)
-
-// redirectStderr points the process's stderr at the crash log; mockable for tests.
-var redirectStderr = redirectStderrImpl
+// setCrashOutputFunc sends crash output to the crash log; mockable for tests.
+var setCrashOutputFunc = setCrashOutput
 
 // changeOwnerFunc sets the crash log's owner; mockable for tests.
 var changeOwnerFunc = changeOwner
@@ -57,10 +55,8 @@ type Options struct {
 
 // Start enables crash logging and rotation for Silver.
 //
-// Start redirects the process's standard error (fd 2) to the crash log so the
-// Go runtime's crash output is captured. Anything else written to os.Stderr
-// after Start also lands in the crash log, so don't call Start if stderr is
-// already used for other output.
+// Splits Go's runtime crash output to the crash log, while regular stderr
+// output will still point towards the original stderr.
 func Start(opts Options, logger *log.Logger) {
 	if opts.Path == "" {
 		return
@@ -79,7 +75,7 @@ var stderrFile *os.File
 func setup(path, owner, version string, logger *log.Logger) {
 	previousLog := path
 	// rotate on start
-	if rotated, err := rotateCrashLog(path, crashLogMaxSize, crashLogMaxBackups); err != nil {
+	if rotated, err := rotateCrashLog(path, crashLogRotateSize, crashLogMaxBackups); err != nil {
 		logger.Printf("WARNING: Unable to rotate crash log %s: %v", path, err)
 	} else if rotated {
 		previousLog = path + ".1"
@@ -140,7 +136,7 @@ func enableCrashOutput(path, owner, version string, logger *log.Logger) {
 		}
 	}
 
-	if err := redirectStderr(f); err != nil {
+	if err := setCrashOutputFunc(f); err != nil {
 		logger.Printf("WARNING: Unable to enable crash output to %s: %v", path, err)
 		return
 	}
@@ -189,7 +185,7 @@ func reportEarlyTermination(path string, logger *log.Logger) {
 	logger.Printf("INFO: Silver terminated early during a previous run. See %s (last written %s).", path, crashTime.Format(time.RFC3339))
 }
 
-// previousRunCrashed reports whether a crash occurred since the last start
+// previousRunCrashed reports whether anything was written after the last start header
 func previousRunCrashed(path string) (crashed bool, crashTime time.Time, err error) {
 	f, err := openPlainFile(path, os.O_RDONLY, 0)
 	if errors.Is(err, os.ErrNotExist) {
@@ -209,51 +205,29 @@ func previousRunCrashed(path string) (crashed bool, crashTime time.Time, err err
 		return false, time.Time{}, nil
 	}
 
-	var window int64 = crashLogMaxSize
+	var buf [crashLookbackBytes]byte
+	window := int64(len(buf))
 	if size < window {
 		window = size
 	}
-	offset := size - window
-	buf := make([]byte, window)
-	n, err := f.ReadAt(buf, offset)
-	if err != nil && err != io.EOF {
+	n, err := f.ReadAt(buf[:window], size-window)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return false, time.Time{}, err
 	}
 
-	lines := strings.Split(string(buf[:n]), "\n")
-	if offset > 0 {
-		// Discard the leading fragment from a mid-file read so crash pattern
-		// matching evaluates only complete log lines.
-		lines = lines[1:]
+	// clean runs leave the start header as the last line.
+	trimmed := bytes.TrimRight(buf[:n], "\r\n")
+	if len(trimmed) == 0 {
+		return false, time.Time{}, nil
 	}
-	if !crashAfterLastStartHeader(lines) {
+	if isStartHeader(trimmed[bytes.LastIndexByte(trimmed, '\n')+1:]) {
 		return false, time.Time{}, nil
 	}
 	return true, info.ModTime(), nil
 }
 
-func crashAfterLastStartHeader(lines []string) bool {
-	crashed := false
-	for _, line := range lines {
-		line = strings.TrimSuffix(line, "\r")
-		switch {
-		case isStartHeader(line):
-			crashed = false
-		case isCrashLine(line):
-			crashed = true
-		}
-	}
-	return crashed
-}
-
-func isStartHeader(line string) bool {
-	return strings.HasPrefix(line, startHeaderPrefix) && strings.HasSuffix(line, startHeaderSuffix)
-}
-
-func isCrashLine(line string) bool {
-	return strings.HasPrefix(line, "panic: ") ||
-		strings.HasPrefix(line, "fatal error: ") ||
-		goroutineHeaderRe.MatchString(line)
+func isStartHeader(line []byte) bool {
+	return bytes.HasPrefix(line, []byte(startHeaderPrefix)) && bytes.HasSuffix(line, []byte(startHeaderSuffix))
 }
 
 func startMarker(now time.Time, pid int, version string) string {
