@@ -206,7 +206,9 @@ For more detailed and advanced configuration examples, please see the files in t
 
 When Silver panics or hits a fatal runtime error, Go writes the error and goroutine stack traces to standard error. Because background services typically discard stderr, set `CrashLogFile` to redirect this output to a file.
 
-On startup, Silver appends a header with the timestamp, process ID, and version. If the previous process crashed, Silver logs a notice pointing to the crash log. Files exceeding 1 MB are rotated at startup, retaining two backups (`.1` and `.2`).
+Only crash output goes to the file. Silver's other standard error output still goes to the original stderr.
+
+Each time Silver starts, it appends a header with the timestamp, process ID, and version. If anything shows up after the previous header, Silver logs a notice pointing you to the crash log. Note that runtime debug output enabled via GODEBUG (like gctrace) goes to the same file and will trigger that notice too. If the file grows past 10 MB, Silver rotates it on startup and keeps two backups (.1 and .2).
 
 `CrashLogFile` is ignored when `LogFile` is set to `os.stdout`, because both target the same stream. If `UserName` is configured, Silver assigns file ownership to that account.
 

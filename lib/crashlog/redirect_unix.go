@@ -3,24 +3,50 @@
 package crashlog
 
 import (
+	"log"
 	"os"
+	"runtime"
 
 	"golang.org/x/sys/unix"
 )
 
-// redirectStderrImpl routes standard error output to the crash file descriptor.
-func redirectStderrImpl(f *os.File) error {
+// initStderr keeps the original os.Stderr reachable so its finalizer never
+// closes fd 2, which now holds the crash log.
+var initStderr *os.File
+
+// setCrashOutput sends the Go runtime's crash output (fd 2) to f, while
+// os.Stderr and the standard logger keep writing to the original stderr.
+// Must be called at most once.
+func setCrashOutput(f *os.File) error {
 	fd := int(f.Fd())
-	// Skip redirection if standard error is already mapped to the target crash file.
-	if fd == 2 {
+	if fd == unix.Stderr {
 		return nil
 	}
-	// A signal arriving mid-call would otherwise leave crash output going to
-	// the original stderr, so try again rather than give up on the crash log.
+
+	dup, err := retryEINTR(func() (int, error) {
+		return unix.FcntlInt(uintptr(unix.Stderr), unix.F_DUPFD_CLOEXEC, 3)
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := retryEINTR(func() (int, error) {
+		return 0, unix.Dup2(fd, unix.Stderr)
+	}); err != nil {
+		_ = unix.Close(dup)
+		return err
+	}
+	runtime.KeepAlive(f)
+
+	initStderr, os.Stderr = os.Stderr, os.NewFile(uintptr(dup), os.Stderr.Name())
+	log.SetOutput(os.Stderr)
+	return nil
+}
+
+func retryEINTR(call func() (int, error)) (int, error) {
 	for {
-		err := unix.Dup2(fd, 2)
+		n, err := call()
 		if err != unix.EINTR {
-			return err
+			return n, err
 		}
 	}
 }

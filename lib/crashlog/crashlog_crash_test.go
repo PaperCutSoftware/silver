@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"os/exec"
@@ -17,6 +18,11 @@ import (
 
 // crashLogPathEnv carries the crash log path into the helper subprocess.
 const crashLogPathEnv = "SILVER_CRASH_LOG"
+
+const (
+	stderrMarker = "silver-stderr-marker"
+	stdLogMarker = "silver-log-marker"
+)
 
 // helperPreSetup registers platform-specific environment hooks executed before
 // crash capture begins, allowing tests to simulate degraded launch states such
@@ -35,7 +41,6 @@ func TestHelperCrash(t *testing.T) {
 		pre()
 	}
 
-	// Log to stdout: after the redirect, os.Stderr writes land in the crash log on Unix.
 	logger := log.New(os.Stdout, "", 0)
 	setup(path, "", testVersion, logger)
 
@@ -46,6 +51,10 @@ func TestHelperCrash(t *testing.T) {
 		var m sync.Mutex
 		m.Unlock()
 	case "clean":
+		return
+	case "stderr":
+		fmt.Fprintln(os.Stderr, stderrMarker)
+		log.Print(stdLogMarker)
 		return
 	default:
 		logger.Printf("unknown helper mode %q", mode)
@@ -200,4 +209,19 @@ func TestCrashOutput_EarlyTerminationReportedOnce(t *testing.T) {
 		checkHeaderAppended(t, run.name, r.crashLog, prev, start, end, 0, testVersion)
 		prev = r.crashLog
 	}
+}
+
+func TestCrashOutput_StderrNotCaptured(t *testing.T) {
+	start := time.Now()
+	r := runCrashHelper(t, "stderr")
+	end := time.Now()
+	if r.err != nil {
+		t.Fatalf("expected clean exit, got %v; stdout=%q stderr=%q", r.err, r.stdout, r.stderr)
+	}
+	for _, marker := range []string{stderrMarker, stdLogMarker} {
+		if !strings.Contains(r.stderr, marker) {
+			t.Errorf("expected %q on child stderr, got %q", marker, r.stderr)
+		}
+	}
+	checkHeaderAppended(t, "crash log", r.crashLog, "", start, end, 0, testVersion)
 }
