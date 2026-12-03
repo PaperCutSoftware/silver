@@ -53,18 +53,16 @@ type Options struct {
 	Owner string
 	// The version of Silver, written into the crash log session headers.
 	Version string
-	// If the service already writes it's logs to stderr, then we should
-	// disable Crash logging, to avoid mixing the two.
-	StderrInUse bool
 }
 
-// Enable crash logging and rotation for Silver
+// Start enables crash logging and rotation for Silver.
+//
+// Start redirects the process's standard error (fd 2) to the crash log so the
+// Go runtime's crash output is captured. Anything else written to os.Stderr
+// after Start also lands in the crash log, so don't call Start if stderr is
+// already used for other output.
 func Start(opts Options, logger *log.Logger) {
 	if opts.Path == "" {
-		return
-	}
-	if opts.StderrInUse {
-		logger.Printf(`WARNING: CrashLogFile is ignored because LogFile is "os.stdout". The two settings can't be used together.`)
 		return
 	}
 

@@ -14,7 +14,6 @@ type setupCall struct {
 }
 
 func TestStart(t *testing.T) {
-	const stdoutWarning = `WARNING: CrashLogFile is ignored because LogFile is "os.stdout". The two settings can't be used together.` + "\n"
 	const stdioWarning = "WARNING: CrashLogFile is ignored because standard input, output or error was closed when Silver started.\n"
 	cases := []struct {
 		name          string
@@ -25,11 +24,8 @@ func TestStart(t *testing.T) {
 	}{
 		{"path set", Options{Path: "crash.log", Owner: "svcuser", Version: "9.8.7"}, false, true, ""},
 		{"path set without owner", Options{Path: "crash.log", Version: "9.8.7"}, false, true, ""},
-		{"path set, stderr in use", Options{Path: "crash.log", StderrInUse: true}, false, false, stdoutWarning},
 		{"path set, std fd closed at start", Options{Path: "crash.log"}, true, false, stdioWarning},
-		{"path set, stderr in use and std fd closed", Options{Path: "crash.log", StderrInUse: true}, true, false, stdoutWarning},
 		{"no path", Options{Owner: "svcuser"}, false, false, ""},
-		{"no path, stderr in use", Options{StderrInUse: true}, false, false, ""},
 		{"no path, std fd closed at start", Options{}, true, false, ""},
 	}
 	for _, tc := range cases {

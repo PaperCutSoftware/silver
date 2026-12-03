@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	stdcontext "context"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,5 +97,29 @@ func TestHelperCrashCapture(t *testing.T) {
 		fmt.Fprintln(os.Stdout, crashChildStdoutLine)
 		fmt.Fprintln(os.Stderr, crashChildStderrLine)
 		os.Exit(0)
+	}
+}
+
+func TestStartCrashLog_ConsoleMode(t *testing.T) {
+	const consoleWarning = `WARNING: CrashLogFile is ignored because LogFile is "os.stdout". The two settings can't be used together.` + "\n"
+	// Only cases where crashlog.Start doesn't redirect this process's stderr.
+	cases := []struct {
+		name        string
+		path        string
+		consoleMode bool
+		wantLog     string
+	}{
+		{"console mode with crash log", "crash.log", true, consoleWarning},
+		{"console mode without crash log", "", true, ""},
+		{"file mode without crash log", "", false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			startCrashLog(crashlog.Options{Path: tc.path}, tc.consoleMode, log.New(&buf, "", 0))
+			if got := buf.String(); got != tc.wantLog {
+				t.Errorf("logged %q, want %q", got, tc.wantLog)
+			}
+		})
 	}
 }
