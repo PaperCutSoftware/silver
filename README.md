@@ -202,6 +202,16 @@ The configuration file is the heart of Silver. Here is a comprehensive example w
 
 For more detailed and advanced configuration examples, please see the files in the `conf/examples` directory.
 
+### Crash log
+
+When Silver panics or hits a fatal runtime error, Go writes the error and goroutine stack traces to standard error. Because background services typically discard stderr, set `CrashLogFile` to redirect this output to a file.
+
+On startup, Silver appends a header with the timestamp, process ID, and version. If the previous process crashed, Silver logs a notice pointing to the crash log. Files exceeding 1 MB are rotated at startup, retaining two backups (`.1` and `.2`).
+
+`CrashLogFile` is ignored when `LogFile` is set to `os.stdout`, because both target the same stream. If `UserName` is configured, Silver assigns file ownership to that account.
+
+Crash dumps can expose configuration values and memory contents, so Silver creates the log readable only by its owner. The directory and its parents must be writable only by administrators and the account running Silver: `${ServiceRoot}` for system services, or a user-owned directory for user-level services. 
+
 ---
 
 ## **Auto-Updates**
