@@ -362,8 +362,8 @@ func TestSetup(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Stat: %v", err)
 				}
-				if perm := fi.Mode().Perm(); perm&^0644 != 0 || perm&0600 != 0600 {
-					t.Errorf("expected crash log mode 0644 (subject to umask), got %#o", perm)
+				if perm := fi.Mode().Perm(); perm != 0o600 {
+					t.Errorf("expected crash log mode 0600, got %#o", perm)
 				}
 			}
 			os.Chmod(path, 0644) // make an unreadable fixture readable for the checks below

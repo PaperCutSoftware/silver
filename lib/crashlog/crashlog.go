@@ -120,7 +120,9 @@ func rotateCrashLog(path string, maxSize int64, maxBackups int) (rotated bool, e
 }
 
 func enableCrashOutput(path, owner, version string, logger *log.Logger) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	// Every goroutine will dump their stack and values, so make sure it's
+	// unreadable by others by default
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		logger.Printf("WARNING: Unable to open crash log %s: %v", path, err)
 		return
