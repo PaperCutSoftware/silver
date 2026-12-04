@@ -67,7 +67,7 @@ func run() (exitCode int) {
 	ctx := &context{}
 
 	// Parse config (we don't action any errors quite yet)
-	ctx.conf, err = loadConf()
+	ctx.conf, err = loadConf(action)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "ERROR: Invalid config - %v\n", err)
 		return 1
@@ -111,27 +111,16 @@ func run() (exitCode int) {
 func osServiceControl(ctx *context) int {
 	serviceName := serviceName()
 
-	// Setup log file out
-	logFile := ctx.conf.ServiceConfig.LogFile
-	maxSize := int64(ctx.conf.ServiceConfig.LogFileMaxSizeMb) * 1024 * 1024
-	if logFile == "" {
-		logFile = serviceName + ".log"
-	}
-	if logFile == "os.stdout" {
-		ctx.logger = logging.NewConsoleLogger(ctx.conf.ServiceConfig.LogFileTimestampFormat)
-		ctx.errorLogger = logging.NewConsoleErrorLogger(ctx.conf.ServiceConfig.LogFileTimestampFormat)
-	} else {
-		ctx.logger = logging.NewFileLoggerWithMaxSize(logFile, ctx.conf.ServiceConfig.UserName, maxSize, ctx.conf.ServiceConfig.LogFileMaxBackupFiles, ctx.conf.ServiceConfig.LogFileTimestampFormat)
-		ctx.errorLogger = ctx.logger // use the same output for both stdout and errors
-	}
-
 	// Setup service
+	level := service.ServiceLevel(ctx.conf.ServiceConfig.ServiceLevel)
 	svcConfig := &service.Config{
-		Name:        serviceName,
-		DisplayName: ctx.conf.ServiceDescription.DisplayName,
-		Description: ctx.conf.ServiceDescription.Description,
-		UserName:    ctx.conf.ServiceConfig.UserName,
-		Option:      service.KeyValue{"UserService": ctx.conf.ServiceConfig.UserLevel},
+		Name:         serviceName,
+		DisplayName:  ctx.conf.ServiceDescription.DisplayName,
+		Description:  ctx.conf.ServiceDescription.Description,
+		UserName:     ctx.conf.ServiceConfig.UserName,
+		ServiceLevel: level,
+		// Linux backends still read the legacy UserService option.
+		Option: service.KeyValue{"UserService": level == service.ServiceLevelUser},
 	}
 
 	osService := &osService{ctx: ctx}
@@ -142,7 +131,7 @@ func osServiceControl(ctx *context) int {
 	}
 
 	if len(os.Args) > 1 && os.Args[1] != "run" {
-		err = service.Control(svc, os.Args[1])
+		err = service.Control(svc, controlAction(os.Args[1]))
 		if err != nil {
 			fmt.Printf("ERROR: Invalid service command: %v\n", err)
 			return 1
@@ -150,8 +139,13 @@ func osServiceControl(ctx *context) int {
 		return 0
 	}
 
+	// Only the running service sets up its log. Control commands (e.g. install) may
+	// run elevated and must not create log dirs/files under that account.
+	setupLogger(ctx, serviceName)
+
 	err = svc.Run()
 	if err != nil {
+		ctx.errorLogger.Printf("ERROR: %v", err)
 		fmt.Printf("ERROR: %v\n", err)
 		return 1
 	}
@@ -163,29 +157,66 @@ func osServiceControl(ctx *context) int {
 	return 0
 }
 
+func setupLogger(ctx *context, serviceName string) {
+	logFile := ctx.conf.ServiceConfig.LogFile
+	maxSize := int64(ctx.conf.ServiceConfig.LogFileMaxSizeMb) * 1024 * 1024
+	if logFile == "" {
+		logFile = serviceName + ".log"
+	}
+	// Log dirs a user-level service creates (e.g. under ${UserData}) must be user-only.
+	logDirPerm := os.FileMode(0o755)
+	switch service.ServiceLevel(ctx.conf.ServiceConfig.ServiceLevel) {
+	case service.ServiceLevelUser, service.ServiceLevelAllUsers:
+		logDirPerm = 0o700
+	}
+	if logFile == "os.stdout" {
+		ctx.logger = logging.NewConsoleLogger(ctx.conf.ServiceConfig.LogFileTimestampFormat)
+		ctx.errorLogger = logging.NewConsoleErrorLogger(ctx.conf.ServiceConfig.LogFileTimestampFormat)
+	} else {
+		ctx.logger = logging.NewFileLoggerWithDirPerm(logFile, ctx.conf.ServiceConfig.UserName, maxSize, ctx.conf.ServiceConfig.LogFileMaxBackupFiles, ctx.conf.ServiceConfig.LogFileTimestampFormat, logDirPerm)
+		ctx.errorLogger = ctx.logger // use the same output for both stdout and errors
+	}
+}
+
 func printUsage(svcDisplayName, svcDesc string) {
 	fmt.Printf("%s (%s)\n", svcDisplayName,
 		serviceName())
 	fmt.Printf("%s\n\n", svcDesc)
 	fmt.Printf("Usage:\n")
-	fmt.Printf("%s [install|uninstall|start|stop|command|validate|run|version|help] [command-name]\n", exeName())
-	fmt.Printf("  install   - Install the service.\n")
-	fmt.Printf("  uninstall - Remove/uninstall the service.\n")
-	fmt.Printf("  start     - Start an installed service.\n")
-	fmt.Printf("  stop      - Stop an installed service.\n")
-	fmt.Printf("  validate  - Test the configuration file.\n")
-	fmt.Printf("  run       - Run service on in command-line mode.\n")
-	fmt.Printf("  command   - Run a command [command-name].\n")
-	fmt.Printf("  version   - Display version and target OS/architecture.\n")
-	fmt.Printf("  help      - This usage message.\n")
+	fmt.Printf("%s [install|uninstall|start|stop|startallusers|stopallusers|command|validate|run|version|help] [command-name]\n", exeName())
+	fmt.Printf("  install       - Install the service.\n")
+	fmt.Printf("  uninstall     - Remove/uninstall the service.\n")
+	fmt.Printf("  start         - Start an installed service.\n")
+	fmt.Printf("  stop          - Stop an installed service.\n")
+	fmt.Printf("  startallusers - Start the service for every logged-in user (allusers level, root).\n")
+	fmt.Printf("  stopallusers  - Stop the service for every logged-in user (allusers level, root).\n")
+	fmt.Printf("  validate      - Test the configuration file.\n")
+	fmt.Printf("  run           - Run service on in command-line mode.\n")
+	fmt.Printf("  command       - Run a command [command-name].\n")
+	fmt.Printf("  version       - Display version and target OS/architecture.\n")
+	fmt.Printf("  help          - This usage message.\n")
 }
 
-func loadConf() (conf *config.Config, err error) {
+// controlAction maps Silver's CLI action names to the kardianos service.Control actions.
+func controlAction(action string) string {
+	switch action {
+	case "startallusers":
+		return service.AllUsersControlAction[0] // "startall"
+	case "stopallusers":
+		return service.AllUsersControlAction[1] // "stopall"
+	}
+	return action
+}
+
+// loadConf loads the conf and its includes for action, the CLI action ("" when started by the
+// service manager, which runs the service).
+func loadConf(action string) (conf *config.Config, err error) {
 	// FIXME: Not Get this function out of utils.
 	confPath := getConfigFilePath()
 	vars := config.ReplacementVars{
 		ServiceName: serviceName(),
 		ServiceRoot: exeFolder(),
+		UserData:    userDataResolver(action),
 	}
 	conf, err = config.LoadConfig(confPath, vars)
 	if err != nil {
@@ -201,6 +232,21 @@ func loadConf() (conf *config.Config, err error) {
 		}
 	}
 	return conf, err
+}
+
+// userDataResolver returns how ${UserData} is resolved for action. Only running the service and
+// the commands it runs use the value, and they run as the user. Control actions (install,
+// uninstall, start, stop, startallusers, stopallusers, validate) run as root, SYSTEM or an
+// installer account that may have no home directory or LOCALAPPDATA, so they keep the token
+// unresolved, as the updater does with config.LoadConfigNoReplacements.
+func userDataResolver(action string) func() (string, error) {
+	switch action {
+	case "", "run", "command":
+		// Resolved only if the conf uses ${UserData}; load() reports any error.
+		return func() (string, error) { return config.UserDataDir(serviceName()) }
+	default:
+		return func() (string, error) { return config.UserDataVar, nil }
+	}
 }
 
 func setupEnvironment(conf *config.Config) {
@@ -371,8 +417,8 @@ func watchForReload(ctx *context) {
 				ctx.logger.Printf("Reload requested. Services will now restart.")
 				doStop(ctx)
 				time.Sleep(time.Second)
-				// Reload config
-				ctx.conf, _ = loadConf()
+				// Reload config, as the running service
+				ctx.conf, _ = loadConf("run")
 				doStart(ctx)
 			}
 		}

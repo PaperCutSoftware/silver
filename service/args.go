@@ -26,6 +26,8 @@ var validArgs = []string{
 	"uninstall",
 	"start",
 	"stop",
+	"startallusers",
+	"stopallusers",
 	"validate",
 	"run",
 	"command",
