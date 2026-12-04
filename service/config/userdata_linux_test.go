@@ -15,7 +15,7 @@ import (
 )
 
 // user.Current() is cached per process, so ignoring $HOME under sudo is checked manually, not here.
-func TestUserDataDir_Unix(t *testing.T) {
+func TestUserDataDir(t *testing.T) {
 	u, err := user.Current()
 	if err != nil {
 		t.Fatalf("user.Current: %v", err)

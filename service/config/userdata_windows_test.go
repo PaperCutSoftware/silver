@@ -12,7 +12,7 @@ import (
 	"github.com/papercutsoftware/silver/service/config"
 )
 
-func TestUserDataDir_Windows(t *testing.T) {
+func TestUserDataDir(t *testing.T) {
 	tests := []struct {
 		name, localAppData, appData, want string
 		wantErr                           bool
