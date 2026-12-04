@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -52,10 +53,17 @@ func TestHelperCrash(t *testing.T) {
 		m.Unlock()
 	case "clean":
 		return
-	case "stderr":
+	case "stderr", "stderr-gc-panic":
 		fmt.Fprintln(os.Stderr, stderrMarker)
 		log.Print(stdLogMarker)
-		return
+		if mode == "stderr" {
+			return
+		}
+		// Give finalizers of unreachable files a chance to close fd 2.
+		runtime.GC()
+		runtime.GC()
+		time.Sleep(100 * time.Millisecond)
+		panic("silver-crash-test")
 	default:
 		logger.Printf("unknown helper mode %q", mode)
 		os.Exit(3)
@@ -212,16 +220,47 @@ func TestCrashOutput_EarlyTerminationReportedOnce(t *testing.T) {
 }
 
 func TestCrashOutput_StderrNotCaptured(t *testing.T) {
-	start := time.Now()
-	r := runCrashHelper(t, "stderr")
-	end := time.Now()
-	if r.err != nil {
-		t.Fatalf("expected clean exit, got %v; stdout=%q stderr=%q", r.err, r.stdout, r.stderr)
+	tests := []struct {
+		mode      string
+		wantCrash bool
+	}{
+		{mode: "stderr"},
+		{mode: "stderr-gc-panic", wantCrash: true},
 	}
-	for _, marker := range []string{stderrMarker, stdLogMarker} {
-		if !strings.Contains(r.stderr, marker) {
-			t.Errorf("expected %q on child stderr, got %q", marker, r.stderr)
-		}
+	for _, tc := range tests {
+		t.Run(tc.mode, func(t *testing.T) {
+			start := time.Now()
+			r := runCrashHelper(t, tc.mode)
+			end := time.Now()
+
+			for _, marker := range []string{stderrMarker, stdLogMarker} {
+				if !strings.Contains(r.stderr, marker) {
+					t.Errorf("expected %q on child stderr, got %q", marker, r.stderr)
+				}
+				if strings.Contains(r.crashLog, marker) {
+					t.Errorf("expected %q not in crash log, got %q", marker, r.crashLog)
+				}
+			}
+			if !tc.wantCrash {
+				if r.err != nil {
+					t.Fatalf("expected clean exit, got %v; stdout=%q stderr=%q", r.err, r.stdout, r.stderr)
+				}
+				checkHeaderAppended(t, "crash log", r.crashLog, "", start, end, 0, testVersion)
+				return
+			}
+			requireNonZeroExit(t, r)
+			i := strings.Index(r.crashLog, "panic: silver-crash-test")
+			if i < 0 {
+				t.Fatalf("expected panic message in crash log, got %q; stderr=%q", r.crashLog, r.stderr)
+			}
+			if strings.Contains(r.stderr, "panic: silver-crash-test") {
+				t.Errorf("expected panic only in crash log, got it on child stderr %q", r.stderr)
+			}
+			nl := strings.Index(r.crashLog[1:], "\n")
+			if nl < 0 || nl+2 > i {
+				t.Fatalf("expected a start header before the panic, got %.200q", r.crashLog)
+			}
+			checkHeaderAppended(t, "header before panic", r.crashLog[:nl+2], "", start, end, 0, testVersion)
+		})
 	}
-	checkHeaderAppended(t, "crash log", r.crashLog, "", start, end, 0, testVersion)
 }
