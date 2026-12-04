@@ -88,6 +88,9 @@ The configuration file is the heart of Silver. Here is a comprehensive example w
         // This is in Go format; see https://pkg.go.dev/time#Layout
         "LogFileTimestampFormat": "2006-01-02 15:04:05.000000",
 
+        // Optional. Captures Silver's own panics and fatal errors (see "Crash Log" below).
+        "CrashLogFile": "${ServiceRoot}/${ServiceName}-crash.log",
+
         // File to store the current main service PID.
         "PidFile": "${ServiceRoot}/${ServiceName}.pid",
 
@@ -198,6 +201,18 @@ The configuration file is the heart of Silver. Here is a comprehensive example w
 * **Includes**: The `Include` paths support glob patterns (e.g., `v*`) to easily load the latest version of a component's configuration.
 
 For more detailed and advanced configuration examples, please see the files in the `conf/examples` directory.
+
+### Crash log
+
+When Silver panics or hits a fatal runtime error, Go writes the error and goroutine stack traces to standard error. Because background services typically discard stderr, set `CrashLogFile` to redirect this output to a file.
+
+Only crash output goes to the file. Silver's other standard error output still goes to the original stderr.
+
+Each time Silver starts, it appends a header with the timestamp, process ID, and version. If anything shows up after the previous header, Silver logs a notice pointing you to the crash log. Note that runtime debug output enabled via GODEBUG (like gctrace) goes to the same file and will trigger that notice too. If the file grows past 10 MB, Silver rotates it on startup and keeps two backups (.1 and .2).
+
+`CrashLogFile` is ignored when `LogFile` is set to `os.stdout`, because both target the same stream. If `UserName` is configured, Silver assigns file ownership to that account.
+
+Crash dumps can expose configuration values and memory contents, so Silver creates the log readable only by its owner. The directory and its parents must be writable only by administrators and the account running Silver: `${ServiceRoot}` for system services, or a user-owned directory for user-level services. 
 
 ---
 

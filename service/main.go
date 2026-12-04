@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kardianos/service"
+	"github.com/papercutsoftware/silver/lib/crashlog"
 	"github.com/papercutsoftware/silver/lib/logging"
 	"github.com/papercutsoftware/silver/lib/osutils"
 	"github.com/papercutsoftware/silver/lib/pathutils"
@@ -117,7 +118,9 @@ func osServiceControl(ctx *context) int {
 	if logFile == "" {
 		logFile = serviceName + ".log"
 	}
-	if logFile == "os.stdout" {
+	// Console mode writes info logs to stdout and error logs to stderr.
+	consoleMode := logFile == "os.stdout"
+	if consoleMode {
 		ctx.logger = logging.NewConsoleLogger(ctx.conf.ServiceConfig.LogFileTimestampFormat)
 		ctx.errorLogger = logging.NewConsoleErrorLogger(ctx.conf.ServiceConfig.LogFileTimestampFormat)
 	} else {
@@ -150,6 +153,11 @@ func osServiceControl(ctx *context) int {
 		return 0
 	}
 
+	startCrashLog(crashlog.Options{
+		Path:    ctx.conf.ServiceConfig.CrashLogFile,
+		Owner:   ctx.conf.ServiceConfig.UserName,
+		Version: Version,
+	}, consoleMode, ctx.logger)
 	err = svc.Run()
 	if err != nil {
 		fmt.Printf("ERROR: %v\n", err)
@@ -161,6 +169,19 @@ func osServiceControl(ctx *context) int {
 		_ = os.WriteFile(pidFile, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0644)
 	}
 	return 0
+}
+
+// startCrashLog enables crash logging unless Silver is in console mode. Crash
+// logging takes over stderr, where the console error logger writes, so the two
+// can't be used together.
+func startCrashLog(opts crashlog.Options, consoleMode bool, logger *log.Logger) {
+	if consoleMode {
+		if opts.Path != "" {
+			logger.Printf(`WARNING: CrashLogFile is ignored because LogFile is "os.stdout". The two settings can't be used together.`)
+		}
+		return
+	}
+	crashlog.Start(opts, logger)
 }
 
 func printUsage(svcDisplayName, svcDesc string) {
@@ -285,12 +306,7 @@ type osService struct {
 func (o *osService) Start(s service.Service) error {
 	msg := fmt.Sprintf("Service '%s' started.", serviceName())
 	o.ctx.logger.Print(msg)
-	sysLogger, err := s.Logger(nil)
-	if err == nil {
-		_ = sysLogger.Info(msg)
-	} else {
-		_, _ = fmt.Fprintf(os.Stderr, "ERROR: Creating sysLogger %v\n", err)
-	}
+	logToSystem(s, msg)
 
 	proxy := os.Getenv("SILVER_HTTP_PROXY")
 	if proxy != "" {
@@ -327,13 +343,24 @@ func (o *osService) Stop(s service.Service) error {
 	msg := fmt.Sprintf("Stopped '%s' service.", serviceName())
 	o.ctx.logger.Print(msg)
 
-	sysLogger, err := s.Logger(nil)
-	if err == nil {
-		_ = sysLogger.Info(msg)
-	} else {
-		_, _ = fmt.Fprintf(os.Stderr, "ERROR: Creating sysLogger %v\n", err)
-	}
+	logToSystem(s, msg)
 	return nil
+}
+
+// logToSystem also sends msg to the OS service log (Event Log, syslog). It is
+// skipped when Silver is not run by a service manager: the console logger used
+// then writes to the original stderr, which is the crash log on Unix when
+// CrashLogFile is set, and the message is already in Silver's log.
+func logToSystem(s service.Service, msg string) {
+	if service.Interactive() {
+		return
+	}
+	sysLogger, err := s.Logger(nil)
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "ERROR: Creating sysLogger %v\n", err)
+		return
+	}
+	_ = sysLogger.Info(msg)
 }
 
 func stopFileName(ctx *context) string {
