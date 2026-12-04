@@ -67,7 +67,7 @@ func run() (exitCode int) {
 	ctx := &context{}
 
 	// Parse config (we don't action any errors quite yet)
-	ctx.conf, err = loadConf()
+	ctx.conf, err = loadConf(action)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "ERROR: Invalid config - %v\n", err)
 		return 1
@@ -208,14 +208,15 @@ func controlAction(action string) string {
 	return action
 }
 
-func loadConf() (conf *config.Config, err error) {
+// loadConf loads the conf and its includes for action, the CLI action ("" when started by the
+// service manager, which runs the service).
+func loadConf(action string) (conf *config.Config, err error) {
 	// FIXME: Not Get this function out of utils.
 	confPath := getConfigFilePath()
 	vars := config.ReplacementVars{
 		ServiceName: serviceName(),
 		ServiceRoot: exeFolder(),
-		// Resolved only if the conf uses ${UserData}; load() reports any error.
-		UserData: func() (string, error) { return config.UserDataDir(serviceName()) },
+		UserData:    userDataResolver(action),
 	}
 	conf, err = config.LoadConfig(confPath, vars)
 	if err != nil {
@@ -231,6 +232,21 @@ func loadConf() (conf *config.Config, err error) {
 		}
 	}
 	return conf, err
+}
+
+// userDataResolver returns how ${UserData} is resolved for action. Only running the service and
+// the commands it runs use the value, and they run as the user. Control actions (install,
+// uninstall, start, stop, startallusers, stopallusers, validate) run as root, SYSTEM or an
+// installer account that may have no home directory or LOCALAPPDATA, so they keep the token
+// unresolved, as the updater does with config.LoadConfigNoReplacements.
+func userDataResolver(action string) func() (string, error) {
+	switch action {
+	case "", "run", "command":
+		// Resolved only if the conf uses ${UserData}; load() reports any error.
+		return func() (string, error) { return config.UserDataDir(serviceName()) }
+	default:
+		return func() (string, error) { return config.UserDataVar, nil }
+	}
 }
 
 func setupEnvironment(conf *config.Config) {
@@ -401,8 +417,8 @@ func watchForReload(ctx *context) {
 				ctx.logger.Printf("Reload requested. Services will now restart.")
 				doStop(ctx)
 				time.Sleep(time.Second)
-				// Reload config
-				ctx.conf, _ = loadConf()
+				// Reload config, as the running service
+				ctx.conf, _ = loadConf("run")
 				doStart(ctx)
 			}
 		}

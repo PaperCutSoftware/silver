@@ -24,6 +24,9 @@ const stopFileName = ".stop"
 const ReloadFileName = ".reload"
 const userDataVar = "${UserData}"
 
+// UserDataVar is the ${UserData} token, for callers that keep it unresolved.
+const UserDataVar = userDataVar
+
 type Config struct {
 	ServiceDescription ServiceDescription
 	ServiceConfig      ServiceConfig
