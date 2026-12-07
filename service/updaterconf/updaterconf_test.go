@@ -134,6 +134,10 @@ func createConf(t *testing.T, data string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Callers only use the name. Close now, as Windows can't remove the TempDir while it's open.
+	if err = file.Close(); err != nil {
+		return nil, err
+	}
 	err = osutils.WriteFileString(file.Name(), data, 0600)
 	if err != nil {
 		return nil, err

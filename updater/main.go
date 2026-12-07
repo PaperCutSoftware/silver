@@ -143,24 +143,25 @@ func enterRootDir(rootDir string) error {
 	}
 	installRoot, err := resolveDir(".")
 	if err != nil {
-		return fmt.Errorf("unable to resolve install folder for root folder %q: %w", rootDir, err)
+		return fmt.Errorf(`unable to resolve install folder for root folder "%s": %w`, rootDir, err)
 	}
+	// Paths are quoted with "%s", not %q, which would double every backslash in Windows paths.
 	target, err := resolveDir(rootDir)
 	if err != nil {
-		return fmt.Errorf("root folder %q: %w", rootDir, err)
+		return fmt.Errorf(`root folder "%s": %w`, rootDir, err)
 	}
 	if !isWithin(installRoot, target) {
-		return fmt.Errorf("root folder %q resolves to %q, which is outside the install folder %q", rootDir, target, installRoot)
+		return fmt.Errorf(`root folder "%s" resolves to "%s", which is outside the install folder "%s"`, rootDir, target, installRoot)
 	}
 	if err := os.Chdir(target); err != nil {
-		return fmt.Errorf("unable to change to root folder %q: %w", rootDir, err)
+		return fmt.Errorf(`unable to change to root folder "%s": %w`, rootDir, err)
 	}
 	// Confirm the final directory after switching, guards against concurrent
 	// path modifications or links swapped during directory traversal.
 	landed, err := resolveDir(".")
 	if err != nil || !isWithin(installRoot, landed) {
 		_ = os.Chdir(installRoot)
-		return fmt.Errorf("root folder %q changed while entering it; refusing to continue", rootDir)
+		return fmt.Errorf(`root folder "%s" changed while entering it; refusing to continue`, rootDir)
 	}
 	return nil
 }

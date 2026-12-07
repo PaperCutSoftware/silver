@@ -708,8 +708,10 @@ func TestCLI_JunctionEscape_RejectedForAnyWinsymlink(t *testing.T) {
 	bin := buildUpdater(t)
 	srv := newUpdateServer(t)
 
-	for _, godebug := range []string{"", "winsymlink=0", "winsymlink=1"} {
-		t.Run("GODEBUG="+godebug, func(t *testing.T) {
+	// Subtest names end up in the t.TempDir() paths passed to mklink, and cmd.exe treats "="
+	// as an argument separator, so the names must not contain "=".
+	for name, godebug := range map[string]string{"default": "", "winsymlink0": "winsymlink=0", "winsymlink1": "winsymlink=1"} {
+		t.Run(name, func(t *testing.T) {
 			root := realPath(t, t.TempDir())
 			outside := realPath(t, t.TempDir())
 			writeFile(t, filepath.Join(outside, ".version"), "1")
