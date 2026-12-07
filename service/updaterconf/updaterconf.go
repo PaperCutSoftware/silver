@@ -19,6 +19,7 @@ import (
 
 	"github.com/papercutsoftware/silver/lib/osutils"
 	"github.com/papercutsoftware/silver/service/config"
+	"github.com/papercutsoftware/silver/service/reloadfile"
 )
 
 const (
@@ -58,13 +59,7 @@ func Create(
 		backupFilePrefix:     "backup-",
 		perm:                 0600,
 	}
-
-	err := u.deleteReloadFile()
-	if err != nil {
-		return nil, err
-	}
-
-	err = u.backupServiceConfigIfRequired()
+	err := u.backupServiceConfigIfRequired()
 	if err != nil {
 		return nil, err
 	}
@@ -94,10 +89,10 @@ func (u *UpdaterConf) CurrentVersion() string {
 	return osutils.ReadStringFromFile(u.getFilePath(u.versionFilename), "")
 }
 
-// IsReloading returns if the reloading flag been set to instruct service reload in progress.
+// IsReloading reports whether a reload request is waiting to be handled
+// (see reloadfile.Pending).
 func (u *UpdaterConf) IsReloading() bool {
-	reloadFilePath := u.getReloadFilePath()
-	return osutils.FileExists(reloadFilePath)
+	return reloadfile.Pending(u.getReloadFilePath())
 }
 
 func (u *UpdaterConf) getFilePath(filename string) string {
@@ -117,15 +112,11 @@ func (u *UpdaterConf) getReloadFilePath() string {
 	return u.getFilePath(config.ReloadFileName)
 }
 
-// EnableAutoUpdates enables auto updates
+// EnableAutoUpdates enables auto updates and attempts to trigger a reload.
 func (u *UpdaterConf) EnableAutoUpdates() error {
 	u.lock.Lock()
 	defer u.lock.Unlock()
 
-	reloading := u.IsReloading()
-	if reloading {
-		return fmt.Errorf("app is already reloading, cannot enable auto updates until reloading complete")
-	}
 	enabled, err := u.IsAutoUpdateEnabled()
 	if err != nil {
 		return fmt.Errorf("unable to determine if updates already enabled: %w", err)
@@ -149,15 +140,12 @@ func (u *UpdaterConf) EnableAutoUpdates() error {
 	return nil
 }
 
-// DisableAutoUpdate disables auto updates, backing up the active configuration file
+// DisableAutoUpdate disables auto updates, backs up the active configuration
+// file, and triggers a reload.
 func (u *UpdaterConf) DisableAutoUpdate() error {
 	u.lock.Lock()
 	defer u.lock.Unlock()
 
-	reloading := u.IsReloading()
-	if reloading {
-		return fmt.Errorf("app is already reloading, cannot disable auto updates until reloading complete")
-	}
 	enabled, err := u.IsAutoUpdateEnabled()
 	if err != nil {
 		return fmt.Errorf("unable to determine if updates already enabled: %w", err)
@@ -285,15 +273,6 @@ func (u *UpdaterConf) saveConfig(dto map[string]interface{}) error {
 	return ioutil.WriteFile(filePath, file, u.perm)
 }
 
-func (u *UpdaterConf) deleteReloadFile() error {
-	reloadFilePath := u.getReloadFilePath()
-
-	if !osutils.FileExists(reloadFilePath) {
-		return nil
-	}
-	return os.Remove(reloadFilePath)
-}
-
 // creates a backup config file for reference
 func (u *UpdaterConf) backupServiceConfigIfRequired() error {
 	destinationFile := u.getBackupServiceConfigPath()
@@ -312,8 +291,8 @@ func (u *UpdaterConf) backupServiceConfigIfRequired() error {
 	return nil
 }
 
-// reloadApp triggers a service reload
+// reloadApp signals running services and user sessions to reload following a
+// configuration change or update.
 func (u *UpdaterConf) reloadApp() error {
-	filePath := u.getReloadFilePath()
-	return ioutil.WriteFile(filePath, []byte{}, u.perm)
+	return reloadfile.Request(u.getReloadFilePath(), u.perm)
 }
