@@ -64,7 +64,7 @@ func TestReserveStdFds(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := fmt.Sprintf("missing=%v\n", len(tc.closed) > 0)
+			want := fmt.Sprintf("missing=%v\n", len(tc.closed) > 0 && !runtimeReservesStdFds)
 			for fd := 0; fd <= 2; fd++ {
 				state := "inherited"
 				for _, c := range tc.closed {

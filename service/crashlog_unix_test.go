@@ -54,7 +54,7 @@ func TestCrashCapture_ClosedStdio(t *testing.T) {
 
 			enabled := strings.Contains(serviceLog, "Crash output enabled: ")
 			warned := strings.Contains(serviceLog, closedStdioWarning)
-			if wantEnabled := len(tc.closed) == 0; enabled != wantEnabled || warned == wantEnabled {
+			if wantEnabled := len(tc.closed) == 0 || runtimeReservesStdFds; enabled != wantEnabled || warned == wantEnabled {
 				t.Errorf("crash output enabled=%v warned=%v, want enabled=%v warned=%v; service log:\n%s",
 					enabled, warned, wantEnabled, !wantEnabled, serviceLog)
 			}
