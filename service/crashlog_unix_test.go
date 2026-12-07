@@ -155,6 +155,11 @@ func copyExecutable(t *testing.T, dst string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = in.Close() }()
+	// Block forks while dst is open for writing. Otherwise a parallel subtest's ForkExec can
+	// inherit the write fd until its child execs, and exec'ing dst then fails with
+	// ETXTBSY ("text file busy") on Linux. See golang.org/issue/22315.
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
 	if err != nil {
 		t.Fatal(err)
