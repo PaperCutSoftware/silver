@@ -55,6 +55,7 @@ type ServiceConfig struct {
 	ServiceLevel           string // "system" (default), "allusers" or "user"
 	UserName               string
 	LogFileTimestampFormat string
+	CrashLogFile           string
 }
 
 type command struct {

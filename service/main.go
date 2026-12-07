@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kardianos/service"
+	"github.com/papercutsoftware/silver/lib/crashlog"
 	"github.com/papercutsoftware/silver/lib/logging"
 	"github.com/papercutsoftware/silver/lib/osutils"
 	"github.com/papercutsoftware/silver/lib/pathutils"
@@ -142,8 +143,13 @@ func osServiceControl(ctx *context) int {
 
 	// Only the running service sets up its log. Control commands (e.g. install) may
 	// run elevated and must not create log dirs/files under that account.
-	setupLogger(ctx, serviceName)
+	consoleMode := setupLogger(ctx, serviceName)
 
+	startCrashLog(crashlog.Options{
+		Path:    ctx.conf.ServiceConfig.CrashLogFile,
+		Owner:   ctx.conf.ServiceConfig.UserName,
+		Version: Version,
+	}, consoleMode, ctx.logger)
 	err = svc.Run()
 	if err != nil {
 		ctx.errorLogger.Printf("ERROR: %v", err)
@@ -158,7 +164,7 @@ func osServiceControl(ctx *context) int {
 	return 0
 }
 
-func setupLogger(ctx *context, serviceName string) {
+func setupLogger(ctx *context, serviceName string) (consoleMode bool) {
 	logFile := ctx.conf.ServiceConfig.LogFile
 	maxSize := int64(ctx.conf.ServiceConfig.LogFileMaxSizeMb) * 1024 * 1024
 	if logFile == "" {
@@ -170,13 +176,30 @@ func setupLogger(ctx *context, serviceName string) {
 	case service.ServiceLevelUser, service.ServiceLevelAllUsers:
 		logDirPerm = 0o700
 	}
-	if logFile == "os.stdout" {
+	// Console mode writes info logs to stdout and error logs to stderr.
+	consoleMode = logFile == "os.stdout"
+	if consoleMode {
 		ctx.logger = logging.NewConsoleLogger(ctx.conf.ServiceConfig.LogFileTimestampFormat)
 		ctx.errorLogger = logging.NewConsoleErrorLogger(ctx.conf.ServiceConfig.LogFileTimestampFormat)
 	} else {
 		ctx.logger = logging.NewFileLoggerWithDirPerm(logFile, ctx.conf.ServiceConfig.UserName, maxSize, ctx.conf.ServiceConfig.LogFileMaxBackupFiles, ctx.conf.ServiceConfig.LogFileTimestampFormat, logDirPerm)
 		ctx.errorLogger = ctx.logger // use the same output for both stdout and errors
 	}
+
+	return consoleMode
+}
+
+// startCrashLog enables crash logging unless Silver is in console mode. Crash
+// logging takes over stderr, where the console error logger writes, so the two
+// can't be used together.
+func startCrashLog(opts crashlog.Options, consoleMode bool, logger *log.Logger) {
+	if consoleMode {
+		if opts.Path != "" {
+			logger.Printf(`WARNING: CrashLogFile is ignored because LogFile is "os.stdout". The two settings can't be used together.`)
+		}
+		return
+	}
+	crashlog.Start(opts, logger)
 }
 
 func printUsage(svcDisplayName, svcDesc string) {
@@ -332,12 +355,7 @@ type osService struct {
 func (o *osService) Start(s service.Service) error {
 	msg := fmt.Sprintf("Service '%s' started.", serviceName())
 	o.ctx.logger.Print(msg)
-	sysLogger, err := s.Logger(nil)
-	if err == nil {
-		_ = sysLogger.Info(msg)
-	} else {
-		_, _ = fmt.Fprintf(os.Stderr, "ERROR: Creating sysLogger %v\n", err)
-	}
+	logToSystem(s, msg)
 
 	proxy := os.Getenv("SILVER_HTTP_PROXY")
 	if proxy != "" {
@@ -379,13 +397,24 @@ func (o *osService) Stop(s service.Service) error {
 	msg := fmt.Sprintf("Stopped '%s' service.", serviceName())
 	o.ctx.logger.Print(msg)
 
-	sysLogger, err := s.Logger(nil)
-	if err == nil {
-		_ = sysLogger.Info(msg)
-	} else {
-		_, _ = fmt.Fprintf(os.Stderr, "ERROR: Creating sysLogger %v\n", err)
-	}
+	logToSystem(s, msg)
 	return nil
+}
+
+// logToSystem also sends msg to the OS service log (Event Log, syslog). It is
+// skipped when Silver is not run by a service manager: the console logger used
+// then writes to the original stderr, which is the crash log on Unix when
+// CrashLogFile is set, and the message is already in Silver's log.
+func logToSystem(s service.Service, msg string) {
+	if service.Interactive() {
+		return
+	}
+	sysLogger, err := s.Logger(nil)
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "ERROR: Creating sysLogger %v\n", err)
+		return
+	}
+	_ = sysLogger.Info(msg)
 }
 
 func stopFileName(ctx *context) string {
