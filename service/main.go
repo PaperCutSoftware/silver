@@ -449,9 +449,8 @@ func reloadModeFor(conf *config.Config) reloadfile.Mode {
 	return reloadfile.Consume
 }
 
-// isAllUsersService is a placeholder until Silver has a ServiceLevel setting.
 func isAllUsersService(conf *config.Config) bool {
-	return false
+	return service.ServiceLevel(conf.ServiceConfig.ServiceLevel) == service.ServiceLevelAllUsers
 }
 
 func watchForReload(ctx *context, reload reloadfile.Watcher) {
