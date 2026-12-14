@@ -2,9 +2,11 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/papercutsoftware/silver/service/config"
@@ -28,13 +30,48 @@ func servicePaths(conf *config.Config) []string {
 	return out
 }
 
+func wantServices(want ...string) func(t *testing.T, root string, conf *config.Config) {
+	return func(t *testing.T, root string, conf *config.Config) {
+		if got := servicePaths(conf); !reflect.DeepEqual(got, want) {
+			t.Errorf("Services = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestReportSkippedIncludes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		skipped []error
+		want    []string
+	}{
+		{name: "none"},
+		{
+			name:    "two skipped",
+			skipped: []error{errors.New(`include "a.conf" skipped: bad`), errors.New(`include "b.conf" skipped: missing`)},
+			want:    []string{`WARNING: include "a.conf" skipped: bad`, `WARNING: include "b.conf" skipped: missing`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			reportSkippedIncludes(func(format string, v ...interface{}) {
+				got = append(got, fmt.Sprintf(format, v...))
+			}, tc.skipped)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoadConfFrom(t *testing.T) {
 	cases := []struct {
 		name     string
 		files    map[string]string // relative to ServiceRoot; mainConfName is the main conf
 		userData func() (string, error)
 		wantErr  bool
-		check    func(t *testing.T, root string, conf *config.Config)
+		// Paths or patterns relative to ServiceRoot.
+		wantSkipped []string
+		check       func(t *testing.T, root string, conf *config.Config)
 	}{
 		{
 			name:  "no includes matches LoadConfig",
@@ -195,27 +232,66 @@ func TestLoadConfFrom(t *testing.T) {
 			mainConfName: `{"ServiceDescription": {"DisplayName": "x"}, "ServiceConfig": {"ServiceLevel": "bogus"}}`,
 		}, wantErr: true},
 
-		// Today's behaviour: a bad include fails the whole load.
-		{name: "include invalid JSON", files: map[string]string{
-			mainConfName: mainConf(`"Include": ["${ServiceRoot}/a.conf"]`), "a.conf": `{"Services": [`,
-		}, wantErr: true},
-		{name: "include wrong field types", files: map[string]string{
-			mainConfName: mainConf(`"Include": ["${ServiceRoot}/a.conf"]`), "a.conf": `{"Services": "a"}`,
-		}, wantErr: true},
-		{name: "include missing", files: map[string]string{
-			mainConfName: mainConf(`"Include": ["${ServiceRoot}/missing.conf"]`),
-		}, wantErr: true},
-		{name: "include glob matches nothing", files: map[string]string{
-			mainConfName: mainConf(`"Include": ["${ServiceRoot}/v*/service.conf"]`),
-		}, wantErr: true},
+		// Bad includes are skipped; the main conf and other includes still load.
+		{
+			name: "include invalid JSON",
+			files: map[string]string{
+				mainConfName: mainConf(`"Include": ["${ServiceRoot}/a.conf", "${ServiceRoot}/b.conf"], "Services": [{"Path": "main"}]`),
+				"a.conf":     `{"Services": [`,
+				"b.conf":     `{"Services": [{"Path": "b"}]}`,
+			},
+			wantSkipped: []string{"a.conf"},
+			check:       wantServices("main", "b"),
+		},
+		{
+			name: "include wrong field types",
+			files: map[string]string{
+				mainConfName: mainConf(`"Include": ["${ServiceRoot}/a.conf"], "Services": [{"Path": "main"}]`),
+				"a.conf":     `{"Services": "a"}`,
+			},
+			wantSkipped: []string{"a.conf"},
+			check:       wantServices("main"),
+		},
+		{
+			name: "include missing",
+			files: map[string]string{
+				mainConfName: mainConf(`"Include": ["${ServiceRoot}/missing.conf"], "Services": [{"Path": "main"}]`),
+			},
+			wantSkipped: []string{"missing.conf"},
+			check:       wantServices("main"),
+		},
+		{
+			name: "include glob matches nothing",
+			files: map[string]string{
+				mainConfName: mainConf(`"Include": ["${ServiceRoot}/v*/service.conf"], "Services": [{"Path": "main"}]`),
+			},
+			wantSkipped: []string{"v*/service.conf"},
+			check:       wantServices("main"),
+		},
 		{
 			name: "include uses unresolvable UserData",
 			files: map[string]string{
-				mainConfName: mainConf(`"Include": ["${ServiceRoot}/a.conf"]`),
+				mainConfName: mainConf(`"Include": ["${ServiceRoot}/a.conf"], "Services": [{"Path": "main"}]`),
 				"a.conf":     `{"Services": [{"Path": "${UserData}/a"}]}`,
 			},
-			userData: func() (string, error) { return "", errors.New("no home") },
-			wantErr:  true,
+			userData:    func() (string, error) { return "", errors.New("no home") },
+			wantSkipped: []string{"a.conf"},
+			check:       wantServices("main"),
+		},
+		{
+			name: "main conf updater task survives a corrupt include",
+			files: map[string]string{
+				mainConfName: mainConf(`"Include": ["${ServiceRoot}/v*/service.conf"],
+"ScheduledTasks": [{"Path": "updater", "Schedule": "@hourly"}]`),
+				"v1/service.conf": `{"ScheduledTasks": [{"Path": "v1-task", "Schedule": "@daily"}]}`,
+				"v2/service.conf": `{"ScheduledTasks": [`,
+			},
+			wantSkipped: []string{"v2/service.conf"},
+			check: func(t *testing.T, root string, conf *config.Config) {
+				if len(conf.ScheduledTasks) != 1 || conf.ScheduledTasks[0].Path != "updater" {
+					t.Errorf("ScheduledTasks = %+v, want only the updater", conf.ScheduledTasks)
+				}
+			},
 		},
 	}
 
@@ -234,7 +310,7 @@ func TestLoadConfFrom(t *testing.T) {
 			// Forward slashes keep JSON escaping and expected paths simple on Windows.
 			root = filepath.ToSlash(root)
 
-			conf, err := loadConfFrom(filepath.Join(root, mainConfName), config.ReplacementVars{
+			conf, skipped, err := loadConfFrom(filepath.Join(root, mainConfName), config.ReplacementVars{
 				ServiceName: "svc",
 				ServiceRoot: root,
 				UserData:    tc.userData,
@@ -247,6 +323,14 @@ func TestLoadConfFrom(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatalf("loadConfFrom: %v", err)
+			}
+			if len(skipped) != len(tc.wantSkipped) {
+				t.Fatalf("skipped = %v, want %d", skipped, len(tc.wantSkipped))
+			}
+			for i, rel := range tc.wantSkipped {
+				if want := `include "` + root + "/" + rel + `" skipped: `; !strings.HasPrefix(skipped[i].Error(), want) {
+					t.Errorf("skipped[%d] = %q, want prefix %q", i, skipped[i], want)
+				}
 			}
 			tc.check(t, root, conf)
 		})
