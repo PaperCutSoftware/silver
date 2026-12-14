@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/ioutil"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -70,8 +71,8 @@ func TestLocalConfig_ValidConfig(t *testing.T) {
             }
         ],
 		"EnvironmentVars" : {
-			"MY_VAR1" : "MyValue1", 
-			"MY_VAR2" : "MyValue2" 
+			"MY_VAR1" : "MyValue1",
+			"MY_VAR2" : "MyValue2"
 		},
         "ScheduledTasks" : [
             {
@@ -299,88 +300,6 @@ func TestLoadConfig_IncompleteConfig_ShouldError(t *testing.T) {
 	}
 }
 
-func TestMergeInclude_ValidInclude(t *testing.T) {
-	// Arrange
-	baseConfig := `
-    {
-        "ServiceDescription" : {
-            "DisplayName" : "My Service",
-            "Description" : "My Service Desc"
-        },
-		"Include" : ["${ServiceRoot}/v*/service.conf"]
-    }`
-	baseFile := writeTestConfig(t, baseConfig)
-	defer os.Remove(baseFile)
-
-	vars := config.ReplacementVars{
-		ServiceName: "MyServiceName",
-		ServiceRoot: `C:\ProgramFiles\MyService`,
-	}
-	baseConf, err := config.LoadConfig(baseFile, vars)
-
-	includeConfig := `
-    {
-        "Services" : [
-            {
-                "Path" : "test/path/from-include"
-            }
-        ],
-		"EnvironmentVars" : {
-			"MY_VAR1" : "MyValue1"
-		}
-    }`
-	incFile := writeTestConfig(t, includeConfig)
-	defer os.Remove(incFile)
-
-	// Act
-	baseConf, err = config.MergeInclude(*baseConf, incFile, vars)
-
-	// Assert
-	if err != nil {
-		t.Errorf("Error loading config: %v", err)
-	}
-
-	if baseConf.Services[0].Path != "test/path/from-include" {
-		t.Error("Problem extracting path")
-	}
-
-	if baseConf.EnvironmentVars["MY_VAR1"] != "MyValue1" {
-		t.Error("Expected environment var")
-	}
-}
-
-func TestMergeInclude_EmptyInclude(t *testing.T) {
-	// Arrange
-	baseConfig := `
-    {
-        "ServiceDescription" : {
-            "DisplayName" : "My Service",
-            "Description" : "My Service Desc"
-        },
-		"Include" : ["${ServiceRoot}/v*/service.conf"]
-    }`
-	baseFile := writeTestConfig(t, baseConfig)
-	defer os.Remove(baseFile)
-
-	vars := config.ReplacementVars{
-		ServiceName: "MyServiceName",
-		ServiceRoot: `C:\ProgramFiles\MyService`,
-	}
-	baseConf, err := config.LoadConfig(baseFile, vars)
-
-	emptyIncludeConfig := ""
-	incFile := writeTestConfig(t, emptyIncludeConfig)
-	defer os.Remove(incFile)
-
-	// Act
-	baseConf, err = config.MergeInclude(*baseConf, incFile, vars)
-
-	// Assert no error
-	if err != nil {
-		t.Errorf("Error loading config: %v", err)
-	}
-}
-
 const userDataTestConfig = `
     {
         "ServiceDescription" : {
@@ -490,33 +409,6 @@ func TestLoadConfig_UserData_Unused_ResolverNotCalled(t *testing.T) {
 	}
 }
 
-func TestMergeInclude_UserData_Replaced(t *testing.T) {
-	// Arrange
-	baseFile := writeTestConfig(t, `{"ServiceDescription" : {"DisplayName" : "My Service"}}`)
-	defer os.Remove(baseFile)
-	incFile := writeTestConfig(t, `{"Services" : [{"Path" : "my-service", "Args" : ["-dataDir=${UserData}"]}]}`)
-	defer os.Remove(incFile)
-	vars := config.ReplacementVars{
-		ServiceName: "MyServiceName",
-		UserData:    func() (string, error) { return "/Users/bob/Library/Application Support/MyServiceName", nil },
-	}
-	baseConf, err := config.LoadConfig(baseFile, vars)
-	if err != nil {
-		t.Fatalf("Error loading config: %v", err)
-	}
-
-	// Act
-	conf, err := config.MergeInclude(*baseConf, incFile, vars)
-
-	// Assert
-	if err != nil {
-		t.Fatalf("Error merging include: %v", err)
-	}
-	if want := "-dataDir=/Users/bob/Library/Application Support/MyServiceName"; conf.Services[0].Args[0] != want {
-		t.Errorf("Args[0] = %q, want %q", conf.Services[0].Args[0], want)
-	}
-}
-
 func TestLoadConfigNoReplacements_KeepsUserData(t *testing.T) {
 	// Arrange
 	file := writeTestConfig(t, userDataTestConfig)
@@ -531,6 +423,133 @@ func TestLoadConfigNoReplacements_KeepsUserData(t *testing.T) {
 	}
 	if want := "${UserData}/logs/${ServiceName}.log"; conf.ServiceConfig.LogFile != want {
 		t.Errorf("LogFile = %q, want %q", conf.ServiceConfig.LogFile, want)
+	}
+}
+
+func TestMergeIncludes(t *testing.T) {
+	include := func(name string) string {
+		return fmt.Sprintf(`{"Services": [{"Path": %q}], "EnvironmentVars": {%q: "set"}}`, name, name)
+	}
+	cases := []struct {
+		name         string
+		files        map[string]string
+		patterns     []string // relative to the temp dir
+		userData     func() (string, error)
+		wantServices []string
+		wantSkipped  []string // paths named by the skipped errors, relative to the temp dir
+	}{
+		{
+			name:         "all includes valid",
+			files:        map[string]string{"a.conf": include("a"), "b.conf": include("b"), "c.conf": include("c")},
+			patterns:     []string{"a.conf", "b.conf", "c.conf"},
+			wantServices: []string{"a", "b", "c"},
+		},
+		{
+			name:         "UserData replaced in include",
+			files:        map[string]string{"a.conf": `{"Services": [{"Path": "${UserData}/a"}]}`},
+			patterns:     []string{"a.conf"},
+			userData:     func() (string, error) { return "/data", nil },
+			wantServices: []string{"/data/a"},
+		},
+		{
+			name:         "invalid JSON in middle include",
+			files:        map[string]string{"a.conf": include("a"), "b.conf": `{"Services": [`, "c.conf": include("c")},
+			patterns:     []string{"a.conf", "b.conf", "c.conf"},
+			wantServices: []string{"a", "c"},
+			wantSkipped:  []string{"b.conf"},
+		},
+		{
+			name:         "wrong field types",
+			files:        map[string]string{"a.conf": include("a"), "b.conf": `{"Services": "b", "EnvironmentVars": {"b": "set"}}`},
+			patterns:     []string{"a.conf", "b.conf"},
+			wantServices: []string{"a"},
+			wantSkipped:  []string{"b.conf"},
+		},
+		{
+			name:         "file missing",
+			files:        map[string]string{"a.conf": include("a")},
+			patterns:     []string{"missing.conf", "a.conf"},
+			wantServices: []string{"a"},
+			wantSkipped:  []string{"missing.conf"},
+		},
+		{
+			name:         "glob with no match",
+			files:        map[string]string{"a.conf": include("a")},
+			patterns:     []string{"v*/service.conf", "a.conf"},
+			wantServices: []string{"a"},
+			wantSkipped:  []string{"v*/service.conf"},
+		},
+		{
+			name:         "malformed pattern",
+			files:        map[string]string{"a.conf": include("a")},
+			patterns:     []string{"[", "a.conf"},
+			wantServices: []string{"a"},
+			wantSkipped:  []string{"["},
+		},
+		{
+			name: "UserData unresolvable",
+			files: map[string]string{
+				"a.conf": include("a"),
+				"b.conf": `{"Services": [{"Path": "${UserData}/b"}], "EnvironmentVars": {"b": "set"}}`,
+			},
+			patterns:     []string{"a.conf", "b.conf"},
+			userData:     func() (string, error) { return "", errors.New("no home") },
+			wantServices: []string{"a"},
+			wantSkipped:  []string{"b.conf"},
+		},
+		{
+			name:         "empty include",
+			files:        map[string]string{"a.conf": include("a"), "empty.conf": ""},
+			patterns:     []string{"a.conf", "empty.conf"},
+			wantServices: []string{"a"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range tc.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var patterns []string
+			for _, p := range tc.patterns {
+				patterns = append(patterns, filepath.Join(dir, filepath.FromSlash(p)))
+			}
+			base := config.Config{
+				Services:        []config.Service{},
+				EnvironmentVars: map[string]string{"base": "set"},
+			}
+
+			merged, skipped := config.MergeIncludes(base, patterns, config.ReplacementVars{UserData: tc.userData})
+
+			var gotServices []string
+			for _, s := range merged.Services {
+				gotServices = append(gotServices, s.Path)
+			}
+			if fmt.Sprint(gotServices) != fmt.Sprint(tc.wantServices) {
+				t.Errorf("Services = %v, want %v", gotServices, tc.wantServices)
+			}
+			// Each include sets an env var named after its service, so any other name came from a skipped include.
+			for name := range merged.EnvironmentVars {
+				if name != "base" && !strings.Contains(" "+strings.Join(gotServices, " ")+" ", " "+name+" ") {
+					t.Errorf("EnvironmentVars has %q from a skipped include", name)
+				}
+			}
+			if len(skipped) != len(tc.wantSkipped) {
+				t.Fatalf("skipped = %v, want %d errors", skipped, len(tc.wantSkipped))
+			}
+			for i, rel := range tc.wantSkipped {
+				prefix := `include "` + filepath.Join(dir, filepath.FromSlash(rel)) + `" skipped: `
+				if !strings.HasPrefix(skipped[i].Error(), prefix) {
+					t.Errorf("skipped[%d] = %q, want prefix %q", i, skipped[i], prefix)
+				}
+			}
+			if len(base.Services) != 0 || len(base.EnvironmentVars) != 1 {
+				t.Errorf("input Config mutated: %+v", base)
+			}
+		})
 	}
 }
 

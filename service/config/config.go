@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/papercutsoftware/silver/lib/osutils"
+	"github.com/papercutsoftware/silver/lib/pathutils"
 )
 
 const stopFileName = ".stop"
@@ -126,21 +127,38 @@ func LoadConfig(path string, vars ReplacementVars) (conf *Config, err error) {
 	return conf, nil
 }
 
-// MergeInclude merges in an include file.  Include files can contain services, tasks and commands
-func MergeInclude(conf Config, path string, vars ReplacementVars) (*Config, error) {
-	include, err := load(path, vars)
-	if err != nil {
-		return &conf, err
+// MergeIncludes merges each include in patterns onto conf in order and returns
+// the result, leaving conf unchanged. For glob patterns, only the last match in
+// name order is loaded.
+//
+// Only services, tasks, commands, and environment variables are merged.
+// ServiceDescription, ServiceConfig, and Include fields are ignored.
+//
+// As MergeIncludes is run on a best-effort basis, Includes that could not be
+// loaded are returned as errors in skipped.
+func MergeIncludes(conf Config, patterns []string, vars ReplacementVars) (merged *Config, skipped []error) {
+	env := make(map[string]string, len(conf.EnvironmentVars))
+	for k, v := range conf.EnvironmentVars {
+		env[k] = v
 	}
+	conf.EnvironmentVars = env
 
-	conf.Services = append(conf.Services, include.Services...)
-	conf.StartupTasks = append(conf.StartupTasks, include.StartupTasks...)
-	conf.ScheduledTasks = append(conf.ScheduledTasks, include.ScheduledTasks...)
-	conf.Commands = append(conf.Commands, include.Commands...)
-	for k, v := range include.EnvironmentVars {
-		conf.EnvironmentVars[k] = v
+	for _, pattern := range patterns {
+		path := pathutils.FindLastFile(pattern)
+		include, err := load(path, vars)
+		if err != nil {
+			skipped = append(skipped, fmt.Errorf("include \"%s\" skipped: %w", path, err))
+			continue
+		}
+		conf.Services = append(conf.Services, include.Services...)
+		conf.StartupTasks = append(conf.StartupTasks, include.StartupTasks...)
+		conf.ScheduledTasks = append(conf.ScheduledTasks, include.ScheduledTasks...)
+		conf.Commands = append(conf.Commands, include.Commands...)
+		for k, v := range include.EnvironmentVars {
+			conf.EnvironmentVars[k] = v
+		}
 	}
-	return &conf, nil
+	return &conf, skipped
 }
 
 // LoadConfigNoReplacements parse config similar to LoadConfig but retains any variables found without replacing them.

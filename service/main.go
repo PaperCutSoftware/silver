@@ -252,15 +252,11 @@ func loadConfFrom(confPath string, vars config.ReplacementVars) (conf *config.Co
 		return nil, err
 	}
 
-	// Merge in any include files
-	for _, include := range conf.Include {
-		include = pathutils.FindLastFile(include)
-		conf, err = config.MergeInclude(*conf, include, vars)
-		if err != nil {
-			return nil, err
-		}
+	conf, skipped := config.MergeIncludes(*conf, conf.Include, vars)
+	if len(skipped) > 0 {
+		return nil, skipped[0]
 	}
-	return conf, err
+	return conf, nil
 }
 
 // userDataResolver returns how ${UserData} is resolved for action. Only running the service and
