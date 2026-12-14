@@ -242,6 +242,11 @@ func loadConf(action string) (conf *config.Config, err error) {
 		ServiceRoot: exeFolder(),
 		UserData:    userDataResolver(action),
 	}
+	return loadConfFrom(confPath, vars)
+}
+
+// loadConfFrom loads the conf at confPath and resolves Includes
+func loadConfFrom(confPath string, vars config.ReplacementVars) (conf *config.Config, err error) {
 	conf, err = config.LoadConfig(confPath, vars)
 	if err != nil {
 		return nil, err
