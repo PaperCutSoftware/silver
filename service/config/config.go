@@ -128,8 +128,7 @@ func LoadConfig(path string, vars ReplacementVars) (conf *Config, err error) {
 }
 
 // MergeIncludes merges each include in patterns onto conf in order and returns
-// the result, leaving conf unchanged. For glob patterns, only the last match in
-// name order is loaded.
+// the result. For glob patterns, only the last match in name order is loaded.
 //
 // Only services, tasks, commands, and environment variables are merged.
 // ServiceDescription, ServiceConfig, and Include fields are ignored.

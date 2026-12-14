@@ -116,16 +116,6 @@ func run() (exitCode int) {
 	}
 }
 
-func isServiceRun(args []string) bool {
-	return len(args) <= 1 || args[1] == "run"
-}
-
-func reportSkippedIncludes(printf func(format string, v ...interface{}), skipped []error) {
-	for _, err := range skipped {
-		printf("WARNING: %v", err)
-	}
-}
-
 func osServiceControl(ctx *context, skippedIncludes []error) int {
 	serviceName := serviceName()
 
@@ -249,6 +239,10 @@ func controlAction(action string) string {
 	return action
 }
 
+func isServiceRun(args []string) bool {
+	return len(args) <= 1 || args[1] == "run"
+}
+
 // loadConf loads the main config and its includes for the given CLI action
 // (or "" when started by the service manager). Includes that fail to load
 // are skipped and returned in skipped; err is only non-nil if the main
@@ -272,6 +266,12 @@ func loadConfFrom(confPath string, vars config.ReplacementVars) (conf *config.Co
 	}
 	conf, skipped = config.MergeIncludes(*conf, conf.Include, vars)
 	return conf, skipped, nil
+}
+
+func reportSkippedIncludes(printf func(format string, v ...interface{}), skipped []error) {
+	for _, err := range skipped {
+		printf("WARNING: %v", err)
+	}
 }
 
 // userDataResolver returns how ${UserData} is resolved for action. Only running the service and
@@ -477,11 +477,22 @@ func watchForReload(ctx *context, reload reloadfile.Watcher) {
 			ctx.logger.Printf("Reload requested. Services will now restart.")
 			doStop(ctx)
 			time.Sleep(time.Second)
-			// Reload config
-			ctx.conf, _, _ = loadConf("run")
+			reloadConf(ctx, func() (*config.Config, []error, error) { return loadConf("run") })
 			doStart(ctx)
 		}
 	}
+}
+
+// reloadConf replaces ctx.conf using load and logs any skipped includes as warnings. If load
+// fails, it logs the error and leaves ctx.conf unchanged.
+func reloadConf(ctx *context, load func() (*config.Config, []error, error)) {
+	conf, skipped, err := load()
+	if err != nil {
+		ctx.errorLogger.Printf("ERROR: Reload failed, keeping the previous config: %v", err)
+		return
+	}
+	reportSkippedIncludes(ctx.logger.Printf, skipped)
+	ctx.conf = conf
 }
 
 func execStartupTasks(ctx *context) {
