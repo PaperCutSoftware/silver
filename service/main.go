@@ -69,10 +69,16 @@ func run() (exitCode int) {
 	ctx := &context{}
 
 	// Parse config (we don't action any errors quite yet)
-	ctx.conf, err = loadConf(action)
+	var skipped []error
+	ctx.conf, skipped, err = loadConf(action)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "ERROR: Invalid config - %v\n", err)
 		return 1
+	}
+	if !isServiceRun(os.Args) {
+		reportSkippedIncludes(func(format string, v ...interface{}) {
+			_, _ = fmt.Fprintf(os.Stderr, format+"\n", v...)
+		}, skipped)
 	}
 	if parseErr != nil {
 		printUsage(ctx.conf.ServiceDescription.DisplayName, ctx.conf.ServiceDescription.Description)
@@ -106,11 +112,11 @@ func run() (exitCode int) {
 		}()
 		fallthrough
 	default:
-		return osServiceControl(ctx)
+		return osServiceControl(ctx, skipped)
 	}
 }
 
-func osServiceControl(ctx *context) int {
+func osServiceControl(ctx *context, skippedIncludes []error) int {
 	serviceName := serviceName()
 
 	// Setup service
@@ -132,7 +138,7 @@ func osServiceControl(ctx *context) int {
 		return 1
 	}
 
-	if len(os.Args) > 1 && os.Args[1] != "run" {
+	if !isServiceRun(os.Args) {
 		err = service.Control(svc, controlAction(os.Args[1]))
 		if err != nil {
 			fmt.Printf("ERROR: Invalid service command: %v\n", err)
@@ -144,6 +150,7 @@ func osServiceControl(ctx *context) int {
 	// Only the running service sets up its log. Control commands (e.g. install) may
 	// run elevated and must not create log dirs/files under that account.
 	consoleMode := setupLogger(ctx, serviceName)
+	reportSkippedIncludes(ctx.logger.Printf, skippedIncludes)
 
 	startCrashLog(crashlog.Options{
 		Path:    ctx.conf.ServiceConfig.CrashLogFile,
@@ -232,9 +239,15 @@ func controlAction(action string) string {
 	return action
 }
 
-// loadConf loads the conf and its includes for action, the CLI action ("" when started by the
-// service manager, which runs the service).
-func loadConf(action string) (conf *config.Config, err error) {
+func isServiceRun(args []string) bool {
+	return len(args) <= 1 || args[1] == "run"
+}
+
+// loadConf loads the main config and its includes for the given CLI action
+// (or "" when started by the service manager). Includes that fail to load
+// are skipped and returned in skipped; err is only non-nil if the main
+// config fails to load.
+func loadConf(action string) (conf *config.Config, skipped []error, err error) {
 	// FIXME: Not Get this function out of utils.
 	confPath := getConfigFilePath()
 	vars := config.ReplacementVars{
@@ -242,20 +255,23 @@ func loadConf(action string) (conf *config.Config, err error) {
 		ServiceRoot: exeFolder(),
 		UserData:    userDataResolver(action),
 	}
+	return loadConfFrom(confPath, vars)
+}
+
+// loadConfFrom loads the conf at confPath and resolves Includes
+func loadConfFrom(confPath string, vars config.ReplacementVars) (conf *config.Config, skipped []error, err error) {
 	conf, err = config.LoadConfig(confPath, vars)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	conf, skipped = config.MergeIncludes(*conf, conf.Include, vars)
+	return conf, skipped, nil
+}
 
-	// Merge in any include files
-	for _, include := range conf.Include {
-		include = pathutils.FindLastFile(include)
-		conf, err = config.MergeInclude(*conf, include, vars)
-		if err != nil {
-			return nil, err
-		}
+func reportSkippedIncludes(printf func(format string, v ...interface{}), skipped []error) {
+	for _, err := range skipped {
+		printf("WARNING: %v", err)
 	}
-	return conf, err
 }
 
 // userDataResolver returns how ${UserData} is resolved for action. Only running the service and
@@ -461,11 +477,22 @@ func watchForReload(ctx *context, reload reloadfile.Watcher) {
 			ctx.logger.Printf("Reload requested. Services will now restart.")
 			doStop(ctx)
 			time.Sleep(time.Second)
-			// Reload config
-			ctx.conf, _ = loadConf("run")
+			reloadConf(ctx, func() (*config.Config, []error, error) { return loadConf("run") })
 			doStart(ctx)
 		}
 	}
+}
+
+// reloadConf replaces ctx.conf using load and logs any skipped includes as warnings. If load
+// fails, it logs the error and leaves ctx.conf unchanged.
+func reloadConf(ctx *context, load func() (*config.Config, []error, error)) {
+	conf, skipped, err := load()
+	if err != nil {
+		ctx.errorLogger.Printf("ERROR: Reload failed, keeping the previous config: %v", err)
+		return
+	}
+	reportSkippedIncludes(ctx.logger.Printf, skipped)
+	ctx.conf = conf
 }
 
 func execStartupTasks(ctx *context) {

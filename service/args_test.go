@@ -37,3 +37,38 @@ func TestControlAction(t *testing.T) {
 		}
 	}
 }
+
+func TestIsServiceRun(t *testing.T) {
+	cases := map[string]struct {
+		args []string
+		want bool
+	}{
+		"no args":     {nil, true},
+		"binary only": {[]string{"silver"}, true},
+		"run":         {[]string{"silver", "run"}, true},
+		"help":        {[]string{"silver", "help"}, false},
+		"typo":        {[]string{"silver", "instal"}, false},
+		"check alias": {[]string{"silver", "check"}, false},
+	}
+	for _, arg := range []string{"-run", "/run", "--run", "/install", "setup", "remove", "delete"} {
+		cases[arg] = struct {
+			args []string
+			want bool
+		}{[]string{"silver", arg}, false}
+	}
+	for _, action := range validArgs {
+		if action == "run" {
+			continue
+		}
+		cases[action] = struct {
+			args []string
+			want bool
+		}{[]string{"silver", action, "x"}, false}
+	}
+
+	for name, tc := range cases {
+		if got := isServiceRun(tc.args); got != tc.want {
+			t.Errorf("%s: isServiceRun(%q) = %v, want %v", name, tc.args, got, tc.want)
+		}
+	}
+}
