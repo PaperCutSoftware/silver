@@ -328,7 +328,7 @@ func TestLoadConfFrom(t *testing.T) {
 				t.Fatalf("skipped = %v, want %d", skipped, len(tc.wantSkipped))
 			}
 			for i, rel := range tc.wantSkipped {
-				if want := `include "` + root + "/" + rel + `" skipped: `; !strings.HasPrefix(skipped[i].Error(), want) {
+				if want := `include "` + root + "/" + rel + `" skipped: `; !strings.HasPrefix(filepath.ToSlash(skipped[i].Error()), want) {
 					t.Errorf("skipped[%d] = %q, want prefix %q", i, skipped[i], want)
 				}
 			}
