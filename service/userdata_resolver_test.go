@@ -20,17 +20,22 @@ const userDataConf = `{
 
 func loadUserDataConf(t *testing.T, action string) *config.Config {
 	t.Helper()
+	return loadUserDataConfFrom(t, action, userDataConf)
+}
+
+func loadUserDataConfFrom(t *testing.T, action, mainConf string) *config.Config {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "svc.conf")
-	if err := os.WriteFile(path, []byte(userDataConf), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(mainConf), 0644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	conf, err := config.LoadConfig(path, config.ReplacementVars{
+	conf, _, err := loadConfFrom(path, config.ReplacementVars{
 		ServiceName: "svc",
-		ServiceRoot: filepath.Dir(path),
-		UserData:    userDataResolver(action),
+		ServiceRoot: filepath.ToSlash(filepath.Dir(path)),
+		UserData:    userDataResolver(action, "svc"),
 	})
 	if err != nil {
-		t.Fatalf("LoadConfig(%q) error = %v", action, err)
+		t.Fatalf("loadConfFrom(%q) error = %v", action, err)
 	}
 	return conf
 }
@@ -59,8 +64,7 @@ func TestUserDataResolver_ControlActionsKeepToken(t *testing.T) {
 
 // Running the service and the commands it runs resolve ${UserData} for the running user.
 func TestUserDataResolver_RunAndCommandResolve(t *testing.T) {
-	// The resolver uses the running binary's service name, as loadConf does.
-	want, err := config.UserDataDir(serviceName())
+	want, err := config.UserDataDir("svc")
 	if err != nil {
 		t.Skipf("no user data directory in this environment: %v", err)
 	}
@@ -76,5 +80,16 @@ func TestUserDataResolver_RunAndCommandResolve(t *testing.T) {
 				t.Errorf("LogFile under %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// A bad UserDataSubdir shouldn't block install, uninstall, or stop.
+func TestUserDataResolver_ControlActionIgnoresUserDataSubdir(t *testing.T) {
+	mainConf := strings.Replace(userDataConf, `"ServiceLevel": "allusers"`, `"ServiceLevel": "allusers", "UserDataSubdir": "../outside"`, 1)
+
+	conf := loadUserDataConfFrom(t, "install", mainConf)
+
+	if want := config.UserDataVar + "/logs/svc.log"; conf.ServiceConfig.LogFile != want {
+		t.Errorf("LogFile = %q, want %q", conf.ServiceConfig.LogFile, want)
 	}
 }

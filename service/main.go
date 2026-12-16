@@ -253,7 +253,7 @@ func loadConf(action string) (conf *config.Config, skipped []error, err error) {
 	vars := config.ReplacementVars{
 		ServiceName: serviceName(),
 		ServiceRoot: exeFolder(),
-		UserData:    userDataResolver(action),
+		UserData:    userDataResolver(action, serviceName()),
 	}
 	return loadConfFrom(confPath, vars)
 }
@@ -279,13 +279,12 @@ func reportSkippedIncludes(printf func(format string, v ...interface{}), skipped
 // uninstall, start, stop, startallusers, stopallusers, validate) run as root, SYSTEM or an
 // installer account that may have no home directory or LOCALAPPDATA, so they keep the token
 // unresolved, as the updater does with config.LoadConfigNoReplacements.
-func userDataResolver(action string) func() (string, error) {
+func userDataResolver(action, serviceName string) func(subdir string) (string, error) {
 	switch action {
 	case "", "run", "command":
-		// Resolved only if the conf uses ${UserData}; load() reports any error.
-		return func() (string, error) { return config.UserDataDir(serviceName()) }
+		return config.UserDataResolver(serviceName)
 	default:
-		return func() (string, error) { return config.UserDataVar, nil }
+		return func(string) (string, error) { return config.UserDataVar, nil }
 	}
 }
 

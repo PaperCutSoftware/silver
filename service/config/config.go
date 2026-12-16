@@ -32,11 +32,13 @@ type Config struct {
 	ServiceDescription ServiceDescription
 	ServiceConfig      ServiceConfig
 	Include            []string
-	EnvironmentVars    map[string]string
-	Services           []Service
-	StartupTasks       []StartupTask
-	ScheduledTasks     []ScheduledTask
-	Commands           []Command
+	// Kept raw from the main conf so includes resolve ${UserData} the same way.
+	userDataSubdir  string
+	EnvironmentVars map[string]string
+	Services        []Service
+	StartupTasks    []StartupTask
+	ScheduledTasks  []ScheduledTask
+	Commands        []Command
 }
 
 type ServiceDescription struct {
@@ -57,6 +59,10 @@ type ServiceConfig struct {
 	UserName               string
 	LogFileTimestampFormat string
 	CrashLogFile           string
+	// UserDataSubdir sets the folder under the user's data directory for ${UserData}
+	// (e.g. "MyCompany/My App"). Defaults to the service name when empty.
+	// Only validated when ${UserData} is resolved.
+	UserDataSubdir string
 }
 
 type command struct {
@@ -107,8 +113,9 @@ type Command struct {
 type ReplacementVars struct {
 	ServiceName string
 	ServiceRoot string
-	// UserData resolves ${UserData}. It's only called if a conf uses ${UserData}; nil means unavailable.
-	UserData func() (string, error)
+	// UserData resolves ${UserData} when a conf uses it (nil means unavailable).
+	// subdir is the raw UserDataSubdir from the main conf (empty if unset), including for merged includes.
+	UserData func(subdir string) (string, error)
 }
 
 // LoadConfig parses config.
@@ -116,7 +123,7 @@ func LoadConfig(path string, vars ReplacementVars) (conf *Config, err error) {
 	if !osutils.FileExists(path) {
 		return nil, fmt.Errorf("The conf file does not exist. Please put the configuration file here: %s", path)
 	}
-	conf, err = load(path, vars)
+	conf, err = load(path, vars, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +151,7 @@ func MergeIncludes(conf Config, patterns []string, vars ReplacementVars) (merged
 
 	for _, pattern := range patterns {
 		path := pathutils.FindLastFile(pattern)
-		include, err := load(path, vars)
+		include, err := load(path, vars, &conf)
 		if err != nil {
 			skipped = append(skipped, fmt.Errorf("include \"%s\" skipped: %w", path, err))
 			continue
@@ -165,12 +172,13 @@ func LoadConfigNoReplacements(filePath string) (*Config, error) {
 	conf, err := LoadConfig(filePath, ReplacementVars{
 		ServiceName: "${ServiceName}",
 		ServiceRoot: "${ServiceRoot}",
-		UserData:    func() (string, error) { return userDataVar, nil },
+		UserData:    func(string) (string, error) { return userDataVar, nil },
 	})
 	return conf, err
 }
 
-func load(path string, vars ReplacementVars) (conf *Config, err error) {
+// main is set when loading an include, or nil for the main conf.
+func load(path string, vars ReplacementVars, main *Config) (conf *Config, err error) {
 	s, err := ioutil.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -188,12 +196,17 @@ func load(path string, vars ReplacementVars) (conf *Config, err error) {
 		return nil, err
 	}
 
+	subdir := conf.ServiceConfig.UserDataSubdir
+	if main != nil {
+		subdir = main.userDataSubdir
+	}
+
 	replacements := map[string]string{
 		"${ServiceName}": jsonEscapeString(vars.ServiceName),
 		"${ServiceRoot}": jsonEscapeString(vars.ServiceRoot),
 	}
 	if strings.Contains(string(s), userDataVar) {
-		userData, err := resolveUserData(vars)
+		userData, err := resolveUserData(vars, subdir)
 		if err != nil {
 			return nil, fmt.Errorf("%s is used in %s but the user data directory could not be resolved: %w", userDataVar, path, err)
 		}
@@ -206,6 +219,7 @@ func load(path string, vars ReplacementVars) (conf *Config, err error) {
 		return nil, err
 	}
 
+	conf.userDataSubdir = subdir
 	conf.applyDefaults()
 
 	return conf, nil
@@ -271,11 +285,11 @@ func replaceVars(in string, replacements map[string]string) (out string) {
 	return out
 }
 
-func resolveUserData(vars ReplacementVars) (string, error) {
+func resolveUserData(vars ReplacementVars, subdir string) (string, error) {
 	if vars.UserData == nil {
 		return "", errors.New("no user data directory resolver configured")
 	}
-	return vars.UserData()
+	return vars.UserData(subdir)
 }
 
 func jsonEscapeString(in string) (out string) {

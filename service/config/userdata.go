@@ -6,7 +6,11 @@
 
 package config
 
-import "path/filepath"
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+)
 
 // UserDataDir returns the current user's data directory for appName, used for ${UserData}:
 //
@@ -21,4 +25,35 @@ func UserDataDir(appName string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(base, appName), nil
+}
+
+// UserDataResolver returns a ${UserData} resolver for the current user,
+// defaulting to serviceName when UserDataSubdir is empty.
+func UserDataResolver(serviceName string) func(subdir string) (string, error) {
+	return func(subdir string) (string, error) {
+		name, err := ResolveUserDataSubdir(subdir, serviceName)
+		if err != nil {
+			return "", err
+		}
+		return UserDataDir(name)
+	}
+}
+
+// ResolveUserDataSubdir validates and expands UserDataSubdir (defaulting to serviceName if empty).
+// Only ${ServiceName} is allowed as a variable, and the result must be a relative "/"-separated
+// path inside the user's data directory.
+func ResolveUserDataSubdir(subdir, serviceName string) (string, error) {
+	if subdir == "" {
+		return serviceName, nil
+	}
+	name := strings.ReplaceAll(subdir, "${ServiceName}", serviceName)
+	switch {
+	case strings.Contains(name, "${"):
+		return "", fmt.Errorf("ServiceConfig.UserDataSubdir %q only supports the ${ServiceName} variable", subdir)
+	case strings.ContainsAny(name, `\:`):
+		return "", fmt.Errorf("ServiceConfig.UserDataSubdir %q cannot contain \\ or : (use / instead)", subdir)
+	case !filepath.IsLocal(name) || filepath.Clean(name) == ".":
+		return "", fmt.Errorf("ServiceConfig.UserDataSubdir %q must be a relative path inside the user data directory", subdir)
+	}
+	return name, nil
 }

@@ -323,7 +323,7 @@ func TestLoadConfig_UserData_Replaced(t *testing.T) {
 	vars := config.ReplacementVars{
 		ServiceName: "MyServiceName",
 		ServiceRoot: `C:\Program Files\MyService`,
-		UserData:    func() (string, error) { return `C:\Users\bob\AppData\Local\MyServiceName`, nil },
+		UserData:    func(string) (string, error) { return `C:\Users\bob\AppData\Local\MyServiceName`, nil },
 	}
 
 	// Act
@@ -375,7 +375,7 @@ func TestLoadConfig_UserData_ResolverError_Reported(t *testing.T) {
 	defer os.Remove(file)
 	vars := config.ReplacementVars{
 		ServiceName: "MyServiceName",
-		UserData:    func() (string, error) { return "", errors.New("no home directory") },
+		UserData:    func(string) (string, error) { return "", errors.New("no home directory") },
 	}
 
 	// Act
@@ -394,7 +394,7 @@ func TestLoadConfig_UserData_Unused_ResolverNotCalled(t *testing.T) {
 	called := false
 	vars := config.ReplacementVars{
 		ServiceName: "MyServiceName",
-		UserData:    func() (string, error) { called = true; return "", errors.New("should not be called") },
+		UserData:    func(string) (string, error) { called = true; return "", errors.New("should not be called") },
 	}
 
 	// Act
@@ -434,7 +434,7 @@ func TestMergeIncludes(t *testing.T) {
 		name         string
 		files        map[string]string
 		patterns     []string // relative to the temp dir
-		userData     func() (string, error)
+		userData     func(string) (string, error)
 		wantServices []string
 		wantSkipped  []string // paths named by the skipped errors, relative to the temp dir
 	}{
@@ -448,7 +448,7 @@ func TestMergeIncludes(t *testing.T) {
 			name:         "UserData replaced in include",
 			files:        map[string]string{"a.conf": `{"Services": [{"Path": "${UserData}/a"}]}`},
 			patterns:     []string{"a.conf"},
-			userData:     func() (string, error) { return "/data", nil },
+			userData:     func(string) (string, error) { return "/data", nil },
 			wantServices: []string{"/data/a"},
 		},
 		{
@@ -493,7 +493,7 @@ func TestMergeIncludes(t *testing.T) {
 				"b.conf": `{"Services": [{"Path": "${UserData}/b"}], "EnvironmentVars": {"b": "set"}}`,
 			},
 			patterns:     []string{"a.conf", "b.conf"},
-			userData:     func() (string, error) { return "", errors.New("no home") },
+			userData:     func(string) (string, error) { return "", errors.New("no home") },
 			wantServices: []string{"a"},
 			wantSkipped:  []string{"b.conf"},
 		},

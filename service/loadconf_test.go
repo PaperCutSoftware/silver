@@ -67,7 +67,7 @@ func TestLoadConfFrom(t *testing.T) {
 	cases := []struct {
 		name     string
 		files    map[string]string // relative to ServiceRoot; mainConfName is the main conf
-		userData func() (string, error)
+		userData func(string) (string, error)
 		wantErr  bool
 		// Paths or patterns relative to ServiceRoot.
 		wantSkipped []string
@@ -274,7 +274,7 @@ func TestLoadConfFrom(t *testing.T) {
 				mainConfName: mainConf(`"Include": ["${ServiceRoot}/a.conf"], "Services": [{"Path": "main"}]`),
 				"a.conf":     `{"Services": [{"Path": "${UserData}/a"}]}`,
 			},
-			userData:    func() (string, error) { return "", errors.New("no home") },
+			userData:    func(string) (string, error) { return "", errors.New("no home") },
 			wantSkipped: []string{"a.conf"},
 			check:       wantServices("main"),
 		},
