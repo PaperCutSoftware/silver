@@ -65,10 +65,10 @@ func TestReportSkippedIncludes(t *testing.T) {
 
 func TestLoadConfFrom(t *testing.T) {
 	cases := []struct {
-		name     string
-		files    map[string]string // relative to ServiceRoot; mainConfName is the main conf
-		userData func() (string, error)
-		wantErr  bool
+		name         string
+		files        map[string]string // relative to ServiceRoot; mainConfName is the main conf
+		userDataRoot func() (string, error)
+		wantErr      bool
 		// Paths or patterns relative to ServiceRoot.
 		wantSkipped []string
 		check       func(t *testing.T, root string, conf *config.Config)
@@ -269,14 +269,14 @@ func TestLoadConfFrom(t *testing.T) {
 			check:       wantServices("main"),
 		},
 		{
-			name: "include uses unresolvable UserData",
+			name: "include uses unresolvable UserDataRoot",
 			files: map[string]string{
 				mainConfName: mainConf(`"Include": ["${ServiceRoot}/a.conf"], "Services": [{"Path": "main"}]`),
-				"a.conf":     `{"Services": [{"Path": "${UserData}/a"}]}`,
+				"a.conf":     `{"Services": [{"Path": "${UserDataRoot}/a"}]}`,
 			},
-			userData:    func() (string, error) { return "", errors.New("no home") },
-			wantSkipped: []string{"a.conf"},
-			check:       wantServices("main"),
+			userDataRoot: func() (string, error) { return "", errors.New("no home") },
+			wantSkipped:  []string{"a.conf"},
+			check:        wantServices("main"),
 		},
 		{
 			name: "main conf updater task survives a corrupt include",
@@ -311,9 +311,9 @@ func TestLoadConfFrom(t *testing.T) {
 			root = filepath.ToSlash(root)
 
 			conf, skipped, err := loadConfFrom(filepath.Join(root, mainConfName), config.ReplacementVars{
-				ServiceName: "svc",
-				ServiceRoot: root,
-				UserData:    tc.userData,
+				ServiceName:  "svc",
+				ServiceRoot:  root,
+				UserDataRoot: tc.userDataRoot,
 			})
 			if tc.wantErr {
 				if err == nil {

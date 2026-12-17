@@ -177,7 +177,7 @@ func setupLogger(ctx *context, serviceName string) (consoleMode bool) {
 	if logFile == "" {
 		logFile = serviceName + ".log"
 	}
-	// Log dirs a user-level service creates (e.g. under ${UserData}) must be user-only.
+	// Log dirs a user-level service creates (e.g. under ${UserDataRoot}) must be user-only.
 	logDirPerm := os.FileMode(0o755)
 	switch service.ServiceLevel(ctx.conf.ServiceConfig.ServiceLevel) {
 	case service.ServiceLevelUser, service.ServiceLevelAllUsers:
@@ -251,9 +251,9 @@ func loadConf(action string) (conf *config.Config, skipped []error, err error) {
 	// FIXME: Not Get this function out of utils.
 	confPath := getConfigFilePath()
 	vars := config.ReplacementVars{
-		ServiceName: serviceName(),
-		ServiceRoot: exeFolder(),
-		UserData:    userDataResolver(action),
+		ServiceName:  serviceName(),
+		ServiceRoot:  exeFolder(),
+		UserDataRoot: userDataRootResolver(action),
 	}
 	return loadConfFrom(confPath, vars)
 }
@@ -274,18 +274,16 @@ func reportSkippedIncludes(printf func(format string, v ...interface{}), skipped
 	}
 }
 
-// userDataResolver returns how ${UserData} is resolved for action. Only running the service and
-// the commands it runs use the value, and they run as the user. Control actions (install,
-// uninstall, start, stop, startallusers, stopallusers, validate) run as root, SYSTEM or an
-// installer account that may have no home directory or LOCALAPPDATA, so they keep the token
-// unresolved, as the updater does with config.LoadConfigNoReplacements.
-func userDataResolver(action string) func() (string, error) {
+// userDataRootResolver returns how ${UserDataRoot} is resolved for action.
+// Running the service or a command uses the current user's data root directory.
+// Control actions such as install and validate don't resolve, as they may run
+// as an account that has no such directory.
+func userDataRootResolver(action string) func() (string, error) {
 	switch action {
 	case "", "run", "command":
-		// Resolved only if the conf uses ${UserData}; load() reports any error.
-		return func() (string, error) { return config.UserDataDir(serviceName()) }
+		return config.UserDataRoot
 	default:
-		return func() (string, error) { return config.UserDataVar, nil }
+		return func() (string, error) { return config.UserDataRootVar, nil }
 	}
 }
 

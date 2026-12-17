@@ -15,7 +15,7 @@ import (
 )
 
 // user.Current() is cached per process, so ignoring $HOME under sudo is checked manually, not here.
-func TestUserDataDir(t *testing.T) {
+func TestUserDataRoot(t *testing.T) {
 	// Arrange
 	u, err := user.Current()
 	if err != nil {
@@ -23,16 +23,16 @@ func TestUserDataDir(t *testing.T) {
 	}
 	// XDG_DATA_HOME is a Linux convention and must not affect macOS.
 	t.Setenv("XDG_DATA_HOME", "/tmp/xdg-data")
-	want := filepath.Join(u.HomeDir, "Library", "Application Support", "MyServiceName")
+	want := filepath.Join(u.HomeDir, "Library", "Application Support")
 
 	// Act
-	got, err := config.UserDataDir("MyServiceName")
+	got, err := config.UserDataRoot()
 
 	// Assert
 	if err != nil {
-		t.Fatalf("UserDataDir: %v", err)
+		t.Fatalf("UserDataRoot: %v", err)
 	}
 	if got != want {
-		t.Errorf("UserDataDir = %q, want %q", got, want)
+		t.Errorf("UserDataRoot = %q, want %q", got, want)
 	}
 }

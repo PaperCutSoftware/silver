@@ -11,8 +11,7 @@ import (
 	"path/filepath"
 )
 
-// userDataBaseDir follows the XDG Base Directory spec, which says a relative XDG_DATA_HOME is
-// invalid and must be ignored.
+// A relative XDG_DATA_HOME is ignored, as the XDG Base Directory spec requires.
 func userDataBaseDir() (string, error) {
 	if dir := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(dir) {
 		return dir, nil
