@@ -6,19 +6,13 @@
 
 package config
 
-import "path/filepath"
-
-// UserDataDir returns the current user's data directory for appName, used for ${UserData}:
+// UserDataRoot returns the base directory for the current user's app data:
 //
-//	Windows: %LOCALAPPDATA%\<appName> (fallback %APPDATA%)
-//	macOS:   <home>/Library/Application Support/<appName>
-//	Linux:   ${XDG_DATA_HOME:-<home>/.local/share}/<appName>
+//	Windows: %LOCALAPPDATA% (fallback %APPDATA%)
+//	macOS:   <home>/Library/Application Support
+//	Linux:   $XDG_DATA_HOME (fallback <home>/.local/share)
 //
-// userDataBaseDir is implemented per OS. Relative paths from the environment are ignored.
-func UserDataDir(appName string) (string, error) {
-	base, err := userDataBaseDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(base, appName), nil
+// The directory is shared by all of the user's apps, so add a subfolder for your own.
+func UserDataRoot() (string, error) {
+	return userDataBaseDir()
 }
