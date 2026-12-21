@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/papercutsoftware/silver/service/config"
 )
@@ -564,4 +565,40 @@ func writeTestConfig(t *testing.T, config string) string {
 		t.Fatalf("Unable to write test config: %v", err)
 	}
 	return tmpFile.Name()
+}
+
+func FuzzLoadConfig_SubstitutionRoundTrip(f *testing.F) {
+	f.Add("svc", `C:\Program Files\MyService`, `C:\Users\bob\AppData\Local\`)
+	f.Add("svc", "/opt/my service", "/home/a/${ServiceName}")
+	f.Add("${ServiceRoot}", "${UserDataRoot}", "${ServiceName}")
+	f.Add(`quote"name`, "back\\slash", "ctrl\x00\n\t\x1f")
+	f.Add("<&>", "\u2028", "")
+	f.Fuzz(func(t *testing.T, name, root, userDataRoot string) {
+		if !utf8.ValidString(name) || !utf8.ValidString(root) || !utf8.ValidString(userDataRoot) {
+			t.Skip()
+		}
+		file := filepath.Join(t.TempDir(), "test.conf")
+		conf := `{
+			"ServiceDescription": {"DisplayName": "My Service"},
+			"Services": [{"Path": "${ServiceName}", "Args": ["${ServiceRoot}", "${UserDataRoot}"]}]
+		}`
+		if err := os.WriteFile(file, []byte(conf), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+
+		got, err := config.LoadConfig(file, config.ReplacementVars{
+			ServiceName:  name,
+			ServiceRoot:  root,
+			UserDataRoot: func() (string, error) { return userDataRoot, nil },
+		})
+
+		if err != nil {
+			t.Fatalf("LoadConfig(%q, %q, %q): %v", name, root, userDataRoot, err)
+		}
+		svc := got.Services[0]
+		if svc.Path != name || svc.Args[0] != root || svc.Args[1] != userDataRoot {
+			t.Errorf("got (%q, %q, %q), want (%q, %q, %q)",
+				svc.Path, svc.Args[0], svc.Args[1], name, root, userDataRoot)
+		}
+	})
 }

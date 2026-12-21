@@ -262,12 +262,12 @@ func (conf *Config) applyDefaults() {
 	}
 }
 
-func replaceVars(in string, replacements map[string]string) (out string) {
-	out = in
+func replaceVars(in string, replacements map[string]string) string {
+	pairs := make([]string, 0, 2*len(replacements)) // only run a single substitution pass
 	for key, value := range replacements {
-		out = strings.ReplaceAll(out, key, value)
+		pairs = append(pairs, key, value)
 	}
-	return out
+	return strings.NewReplacer(pairs...).Replace(in)
 }
 
 func resolveUserDataRoot(vars ReplacementVars) (string, error) {
@@ -277,8 +277,7 @@ func resolveUserDataRoot(vars ReplacementVars) (string, error) {
 	return vars.UserDataRoot()
 }
 
-func jsonEscapeString(in string) (out string) {
-	// FIXME: We should be a bit smarter
-	r := strings.NewReplacer("\\", "\\\\", "\"", "\\\"")
-	return r.Replace(in)
+func jsonEscapeString(in string) string {
+	quoted, _ := json.Marshal(in)
+	return string(quoted[1 : len(quoted)-1])
 }
