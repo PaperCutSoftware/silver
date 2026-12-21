@@ -18,6 +18,7 @@ func TestUserDataRoot(t *testing.T) {
 		wantErr                           bool
 	}{
 		{"LOCALAPPDATA", `C:\Users\bob\AppData\Local`, `C:\Users\bob\AppData\Roaming`, `C:\Users\bob\AppData\Local`, false},
+		{"trailing separator cleaned", `C:\Users\bob\AppData\Local\`, "", `C:\Users\bob\AppData\Local`, false},
 		{"APPDATA fallback", "", `C:\Users\bob\AppData\Roaming`, `C:\Users\bob\AppData\Roaming`, false},
 		{"relative LOCALAPPDATA ignored", `AppData\Local`, `C:\Users\bob\AppData\Roaming`, `C:\Users\bob\AppData\Roaming`, false},
 		{"neither set", "", "", "", true},

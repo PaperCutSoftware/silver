@@ -26,6 +26,7 @@ func TestUserDataRoot(t *testing.T) {
 	}{
 		{"default", "", homeDefault},
 		{"XDG_DATA_HOME", "/tmp/xdg-data", "/tmp/xdg-data"},
+		{"trailing separator cleaned", "/tmp/xdg-data/", "/tmp/xdg-data"},
 		{"relative XDG_DATA_HOME ignored", "relative/dir", homeDefault},
 	}
 	for _, tt := range tests {

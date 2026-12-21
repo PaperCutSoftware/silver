@@ -306,12 +306,12 @@ const userDataRootTestConfig = `
             "DisplayName" : "My Service"
         },
         "ServiceConfig" : {
-            "LogFile" : "${UserDataRoot}/logs/${ServiceName}.log"
+            "LogFile" : "${UserDataRoot}/${ServiceName}/logs/${ServiceName}.log"
         },
         "Services" : [
             {
                 "Path" : "${ServiceRoot}/v*/my-service",
-                "Args" : ["-dataDir=${UserDataRoot}"]
+                "Args" : ["-dataDir=${UserDataRoot}/${ServiceName}"]
             }
         ]
     }`
@@ -323,7 +323,7 @@ func TestLoadConfig_UserDataRoot_Replaced(t *testing.T) {
 	vars := config.ReplacementVars{
 		ServiceName:  "MyServiceName",
 		ServiceRoot:  `C:\Program Files\MyService`,
-		UserDataRoot: func() (string, error) { return `C:\Users\bob\AppData\Local\MyServiceName`, nil },
+		UserDataRoot: func() (string, error) { return `C:\Users\bob\AppData\Local`, nil },
 	}
 
 	// Act
@@ -333,10 +333,10 @@ func TestLoadConfig_UserDataRoot_Replaced(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Error loading config: %v", err)
 	}
-	if want := `C:\Users\bob\AppData\Local\MyServiceName/logs/MyServiceName.log`; conf.ServiceConfig.LogFile != want {
+	if want := `C:\Users\bob\AppData\Local/MyServiceName/logs/MyServiceName.log`; conf.ServiceConfig.LogFile != want {
 		t.Errorf("LogFile = %q, want %q", conf.ServiceConfig.LogFile, want)
 	}
-	if want := `-dataDir=C:\Users\bob\AppData\Local\MyServiceName`; conf.Services[0].Args[0] != want {
+	if want := `-dataDir=C:\Users\bob\AppData\Local/MyServiceName`; conf.Services[0].Args[0] != want {
 		t.Errorf("Args[0] = %q, want %q", conf.Services[0].Args[0], want)
 	}
 }
@@ -421,7 +421,7 @@ func TestLoadConfigNoReplacements_KeepsUserDataRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Error loading config: %v", err)
 	}
-	if want := "${UserDataRoot}/logs/${ServiceName}.log"; conf.ServiceConfig.LogFile != want {
+	if want := "${UserDataRoot}/${ServiceName}/logs/${ServiceName}.log"; conf.ServiceConfig.LogFile != want {
 		t.Errorf("LogFile = %q, want %q", conf.ServiceConfig.LogFile, want)
 	}
 }

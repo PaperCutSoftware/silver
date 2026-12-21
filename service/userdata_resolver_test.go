@@ -14,7 +14,7 @@ const userDataRootConf = `{
         "LogFile": "${UserDataRoot}/Vendor/App/logs/${ServiceName}.log",
         "ServiceLevel": "allusers"
     },
-    "Services": [{"Path": "v1/child", "Args": ["-dataDir=${UserDataRoot}"]}]
+    "Services": [{"Path": "v1/child", "Args": ["-dataDir=${UserDataRoot}/Vendor/App"]}]
 }`
 
 func loadUserDataRootConf(t *testing.T, action string) *config.Config {
@@ -49,7 +49,7 @@ func TestUserDataRootResolver_ControlActionsKeepToken(t *testing.T) {
 			if want := config.UserDataRootVar + "/Vendor/App/logs/svc.log"; conf.ServiceConfig.LogFile != want {
 				t.Errorf("LogFile = %q, want %q", conf.ServiceConfig.LogFile, want)
 			}
-			if got := conf.Services[0].Args[0]; got != "-dataDir="+config.UserDataRootVar {
+			if got := conf.Services[0].Args[0]; got != "-dataDir="+config.UserDataRootVar+"/Vendor/App" {
 				t.Errorf("Args[0] = %q, want the token kept", got)
 			}
 		})

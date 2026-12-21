@@ -54,11 +54,21 @@ func TestFileLoggerWithDirPerm_CreatedDirPerms(t *testing.T) {
 					t.Errorf("%s perm = %v, want %v", dir, got, perm)
 				}
 			}
+			info, err := os.Stat(lname)
+			if err != nil {
+				t.Fatalf("Stat %s: %v", lname, err)
+			}
+			if got, want := info.Mode().Perm(), perm&^0o111; got != want {
+				t.Errorf("log file perm = %v, want %v", got, want)
+			}
 		})
 	}
 }
 
 func TestFileLoggerWithDirPerm_ExistingDirUntouched(t *testing.T) {
+	u := modifyUmask()
+	defer u.Revert()
+
 	dir := filepath.Join(t.TempDir(), "existing")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatalf("Mkdir: %v", err)
@@ -77,5 +87,13 @@ func TestFileLoggerWithDirPerm_ExistingDirUntouched(t *testing.T) {
 	}
 	if got := info.Mode().Perm(); got != 0o755 {
 		t.Errorf("existing dir perm = %v, want 0755", got)
+	}
+	// The log file is still owner-only, even though its dir is open to others.
+	info, err = os.Stat(filepath.Join(dir, "test.log"))
+	if err != nil {
+		t.Fatalf("Stat log: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("log file perm = %v, want 0600", got)
 	}
 }
