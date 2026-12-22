@@ -90,8 +90,7 @@ func run() (exitCode int) {
 	case "command":
 		return execCommand(ctx, actionArgs)
 	case "validate":
-		fmt.Println("Config is valid")
-		return 0
+		return validate(actionArgs, skipped, os.Stdout, os.Stderr)
 	case "install":
 		if err = writeProxyConf(); err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "WARNING: Unable to store HTTP Proxy settings: %v\n", err)
@@ -220,7 +219,7 @@ func printUsage(svcDisplayName, svcDesc string) {
 	fmt.Printf("  stop          - Stop an installed service.\n")
 	fmt.Printf("  startallusers - Start the service for every logged-in user (allusers level, root).\n")
 	fmt.Printf("  stopallusers  - Stop the service for every logged-in user (allusers level, root).\n")
-	fmt.Printf("  validate      - Test the configuration file.\n")
+	fmt.Printf("  validate      - Test the configuration file. --strict mode to fail if an include can't be loaded.\n")
 	fmt.Printf("  run           - Run service on in command-line mode.\n")
 	fmt.Printf("  command       - Run a command [command-name].\n")
 	fmt.Printf("  version       - Display version and target OS/architecture.\n")

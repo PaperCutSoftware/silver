@@ -227,6 +227,7 @@ func TestLoadConfFrom(t *testing.T) {
 		// Main conf errors stay fatal.
 		{name: "main conf missing", files: map[string]string{}, wantErr: true},
 		{name: "main conf invalid JSON", files: map[string]string{mainConfName: `{"ServiceDescription": `}, wantErr: true},
+		{name: "main conf null", files: map[string]string{mainConfName: "null"}, wantErr: true},
 		{name: "main conf missing DisplayName", files: map[string]string{mainConfName: `{"ServiceDescription": {"Description": "x"}}`}, wantErr: true},
 		{name: "main conf invalid ServiceLevel", files: map[string]string{
 			mainConfName: `{"ServiceDescription": {"DisplayName": "x"}, "ServiceConfig": {"ServiceLevel": "bogus"}}`,
@@ -248,6 +249,15 @@ func TestLoadConfFrom(t *testing.T) {
 			files: map[string]string{
 				mainConfName: mainConf(`"Include": ["${ServiceRoot}/a.conf"], "Services": [{"Path": "main"}]`),
 				"a.conf":     `{"Services": "a"}`,
+			},
+			wantSkipped: []string{"a.conf"},
+			check:       wantServices("main"),
+		},
+		{
+			name: "include null",
+			files: map[string]string{
+				mainConfName: mainConf(`"Include": ["${ServiceRoot}/a.conf"], "Services": [{"Path": "main"}]`),
+				"a.conf":     "null",
 			},
 			wantSkipped: []string{"a.conf"},
 			check:       wantServices("main"),
