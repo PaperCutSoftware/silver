@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
@@ -33,6 +32,15 @@ func TestResolveExecPathForOS(t *testing.T) {
 	writeTestFile("updater", 0o755)
 	writeTestFile("pc-edgenode-updater.exe", 0o755)
 	writeTestFile("noexec", 0o644)
+	writeTestFile("bash", 0o644)
+	writeTestFile("tool", 0o755)
+	writeTestFile("tool.exe", 0o644)
+	writeTestFile("helper.bat", 0o644)
+	writeTestFile("noexec.exe", 0o644)
+	writeTestFile("my.app.exe", 0o644)
+	if err := os.Mkdir(filepath.Join(installDir, "subdir.exe"), 0o755); err != nil {
+		t.Fatalf("mkdir subdir.exe: %v", err)
+	}
 	if err := os.Mkdir(filepath.Join(installDir, "subdir"), 0o755); err != nil {
 		t.Fatalf("mkdir subdir: %v", err)
 	}
@@ -45,11 +53,18 @@ func TestResolveExecPathForOS(t *testing.T) {
 		want       string
 	}{
 		{
-			name:       "bare unix executable in install dir",
+			name:       "bare linux executable in install dir stays unchanged",
 			input:      "updater",
 			installDir: installDir,
 			goos:       "linux",
-			want:       filepath.Join(installDir, "updater"),
+			want:       "updater",
+		},
+		{
+			name:       "bare darwin executable in install dir stays unchanged",
+			input:      "updater",
+			installDir: installDir,
+			goos:       "darwin",
+			want:       "updater",
 		},
 		{
 			name:       "bare windows executable in install dir",
@@ -62,7 +77,7 @@ func TestResolveExecPathForOS(t *testing.T) {
 			name:       "bare name missing from install dir stays unchanged",
 			input:      "missing-tool",
 			installDir: installDir,
-			goos:       "linux",
+			goos:       "windows",
 			want:       "missing-tool",
 		},
 		{
@@ -81,24 +96,52 @@ func TestResolveExecPathForOS(t *testing.T) {
 		},
 		{
 			name:       "bare name matching directory stays unchanged",
-			input:      "subdir",
+			input:      "subdir.exe",
 			installDir: installDir,
-			goos:       "linux",
-			want:       "subdir",
+			goos:       "windows",
+			want:       "subdir.exe",
 		},
 		{
-			name:       "non-executable file ignored on unix",
+			name:       "non-executable file unchanged on unix",
 			input:      "noexec",
 			installDir: installDir,
 			goos:       "linux",
 			want:       "noexec",
 		},
 		{
-			name:       "non-executable mode still resolves on windows",
-			input:      "noexec",
+			name:       "extensionless file skipped on windows",
+			input:      "bash",
 			installDir: installDir,
 			goos:       "windows",
-			want:       filepath.Join(installDir, "noexec"),
+			want:       "bash",
+		},
+		{
+			name:       "windows prefers exe over extensionless file",
+			input:      "tool",
+			installDir: installDir,
+			goos:       "windows",
+			want:       filepath.Join(installDir, "tool.exe"),
+		},
+		{
+			name:       "windows resolves pathext bat file",
+			input:      "helper",
+			installDir: installDir,
+			goos:       "windows",
+			want:       filepath.Join(installDir, "helper.bat"),
+		},
+		{
+			name:       "windows resolves dotted name with pathext",
+			input:      "my.app",
+			installDir: installDir,
+			goos:       "windows",
+			want:       filepath.Join(installDir, "my.app.exe"),
+		},
+		{
+			name:       "non-executable exe mode still resolves on windows",
+			input:      "noexec.exe",
+			installDir: installDir,
+			goos:       "windows",
+			want:       filepath.Join(installDir, "noexec.exe"),
 		},
 		{
 			name:       "dot-slash relative path unchanged",
@@ -186,12 +229,8 @@ func TestResolveExecPath_ExecutesWithoutErrDot(t *testing.T) {
 	installDir := t.TempDir()
 	untrustedDir := t.TempDir()
 
-	bareName := "pc-edgenode-updater"
-	otherName := "untrusted-only-updater"
-	if runtime.GOOS == "windows" {
-		bareName += ".exe"
-		otherName += ".exe"
-	}
+	bareName := "pc-edgenode-updater.exe"
+	otherName := "untrusted-only-updater.exe"
 
 	copySelf := func(dst string) {
 		t.Helper()
@@ -235,7 +274,7 @@ func TestResolveExecPath_ExecutesWithoutErrDot(t *testing.T) {
 		t.Fatalf("expected bare exec to fail with exec.ErrDot, got: %v", err)
 	}
 
-	resolved := resolveExecPath(bareName, installDir)
+	resolved := resolveExecPathForOS(bareName, installDir, "windows")
 	if err := exec.Command(resolved, "-test.run=^$").Run(); err != nil {
 		t.Fatalf("expected resolved exec %q to succeed, got: %v", resolved, err)
 	}
@@ -244,10 +283,64 @@ func TestResolveExecPath_ExecutesWithoutErrDot(t *testing.T) {
 	if err := os.Chdir(untrustedDir); err != nil {
 		t.Fatalf("chdir untrustedDir: %v", err)
 	}
-	if got := resolveExecPath(otherName, installDir); got != otherName {
-		t.Fatalf("resolveExecPath(%q, %q) = %q, want %q", otherName, installDir, got, otherName)
+	if got := resolveExecPathForOS(otherName, installDir, "windows"); got != otherName {
+		t.Fatalf("resolveExecPathForOS(%q, %q, %q) = %q, want %q", otherName, installDir, "windows", got, otherName)
 	}
-	if err := exec.Command(resolveExecPath(otherName, installDir), "-test.run=^$").Run(); !errors.Is(err, exec.ErrDot) {
+	if err := exec.Command(resolveExecPathForOS(otherName, installDir, "windows"), "-test.run=^$").Run(); !errors.Is(err, exec.ErrDot) {
 		t.Fatalf("expected untrusted CWD exec to fail with exec.ErrDot, got: %v", err)
+	}
+}
+
+func TestWindowsPathExts(t *testing.T) {
+	tests := []struct {
+		name string
+		env  string
+		want []string
+	}{
+		{
+			name: "empty uses default",
+			env:  "",
+			want: []string{".com", ".exe", ".bat", ".cmd"},
+		},
+		{
+			name: "lowercases and skips empty entries",
+			env:  ".CMD;;.EXE;",
+			want: []string{".cmd", ".exe"},
+		},
+		{
+			name: "prepends missing leading dot",
+			env:  "bat;EXE",
+			want: []string{".bat", ".exe"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := windowsPathExts(tt.env)
+			if len(got) != len(tt.want) {
+				t.Fatalf("windowsPathExts(%q) = %v, want %v", tt.env, got, tt.want)
+			}
+			for i := range tt.want {
+				if got[i] != tt.want[i] {
+					t.Errorf("windowsPathExts(%q)[%d] = %q, want %q", tt.env, i, got[i], tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestResolveExecPathForOS_WindowsCustomPathExt(t *testing.T) {
+	installDir := t.TempDir()
+	for _, name := range []string{"script.exe", "script.cmd"} {
+		full := filepath.Join(installDir, name)
+		if err := os.WriteFile(full, []byte("stub"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", full, err)
+		}
+	}
+
+	t.Setenv("PATHEXT", ".CMD;.EXE")
+	want := filepath.Join(installDir, "script.cmd")
+	if got := resolveExecPathForOS("script", installDir, "windows"); got != want {
+		t.Errorf("resolveExecPathForOS(%q, %q, %q) = %q, want %q", "script", installDir, "windows", got, want)
 	}
 }

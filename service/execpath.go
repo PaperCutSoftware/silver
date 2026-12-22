@@ -13,27 +13,56 @@ import (
 )
 
 // resolveExecPath pins bare executable names found in Silver's own install directory
-// to an explicit path so Go 1.19+ exec.ErrDot does not block legacy configs without
-// disabling ErrDot for PATH lookups or trusting the current working directory.
+// to an explicit path on Windows only, so Go 1.19+ exec.ErrDot does not block legacy
+// configs without disabling ErrDot for PATH lookups, trusting CWD, or changing Unix behavior.
 func resolveExecPath(p, installDir string) string {
 	return resolveExecPathForOS(p, installDir, runtime.GOOS)
 }
 
 func resolveExecPathForOS(p, installDir, goos string) string {
-	if installDir == "" || !isBareExecName(p) {
+	// Unix never implicitly searched CWD in pre-Go-1.19 exec.LookPath, so keep bare names on PATH.
+	if goos != "windows" || installDir == "" || !isBareExecName(p) {
 		return p
 	}
-	candidates := []string{filepath.Join(installDir, p)}
-	// Windows configs may omit the .exe suffix for binaries located next to Silver.
-	if goos == "windows" && !strings.EqualFold(filepath.Ext(p), ".exe") {
-		candidates = append(candidates, filepath.Join(installDir, p+".exe"))
-	}
-	for _, candidate := range candidates {
-		if isRunnableFile(candidate, goos) {
+	for _, candidate := range windowsCandidates(installDir, p, windowsPathExts(os.Getenv("PATHEXT"))) {
+		if isRegularFile(candidate) {
 			return candidate
 		}
 	}
 	return p
+}
+
+// windowsCandidates mirrors os/exec's findExecutable on Windows: skip extensionless
+// names so a non-runnable file in installDir cannot block a %PATH% lookup.
+func windowsCandidates(installDir, p string, exts []string) []string {
+	base := filepath.Join(installDir, p)
+	var candidates []string
+	if filepath.Ext(p) != "" {
+		candidates = append(candidates, base)
+	}
+	// Keep checking PATHEXT even when p has a dot so names like foo.app.exe resolve.
+	for _, ext := range exts {
+		candidates = append(candidates, base+ext)
+	}
+	return candidates
+}
+
+// windowsPathExts parses PATHEXT the same way as os/exec/lp_windows.go.
+func windowsPathExts(pathExtEnv string) []string {
+	var exts []string
+	for _, e := range strings.Split(strings.ToLower(pathExtEnv), ";") {
+		if e == "" {
+			continue
+		}
+		if e[0] != '.' {
+			e = "." + e
+		}
+		exts = append(exts, e)
+	}
+	if len(exts) == 0 {
+		return []string{".com", ".exe", ".bat", ".cmd"}
+	}
+	return exts
 }
 
 func isBareExecName(p string) bool {
@@ -54,14 +83,7 @@ func isBareExecName(p string) bool {
 	return true
 }
 
-func isRunnableFile(path, goos string) bool {
+func isRegularFile(path string) bool {
 	fi, err := os.Stat(path)
-	if err != nil || !fi.Mode().IsRegular() {
-		return false
-	}
-	if goos == "windows" {
-		return true
-	}
-	// Require an executable bit on Unix so a data file cannot shadow a PATH binary.
-	return fi.Mode().Perm()&0o111 != 0
+	return err == nil && fi.Mode().IsRegular()
 }
