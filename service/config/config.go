@@ -205,6 +205,9 @@ func load(path string, vars ReplacementVars) (conf *Config, err error) {
 		return nil, err
 	}
 
+	if conf == nil {
+		return nil, errors.New("config must be a JSON object, not null")
+	}
 	conf.applyDefaults()
 
 	return conf, nil
