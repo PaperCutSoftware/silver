@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -349,7 +348,7 @@ func execCommand(ctx *context, args []string) int {
 	}
 
 	cmdConf := cmdutil.CommandConfig{}
-	cmdConf.Path = pathutils.FindLastFile(cmd.Path)
+	cmdConf.Path = resolveExecPath(pathutils.FindLastFile(cmd.Path), exeFolder())
 	// Append any extra commands
 	cmdConf.Args = append(cmd.Args, args[1:]...)
 	// FIXME: Maybe unit conversion should be in the config layer?
@@ -499,7 +498,7 @@ func execStartupTasks(ctx *context) {
 		runTask := func(task config.StartupTask) {
 			ctx.runningGroup.Add(1)
 			defer ctx.runningGroup.Done()
-			taskName := path.Base(task.Path)
+			taskName := filepath.Base(task.Path)
 			taskConfig := createTaskConfig(ctx, task.Task)
 			if exitCode, err := svcutil.ExecuteTask(ctx.terminate, taskConfig); err != nil {
 				ctx.errorLogger.Printf("ERROR: Startup task '%s' reported: %v", taskName, err)
@@ -526,9 +525,9 @@ func startServices(ctx *context) {
 		go func(service config.Service) {
 			defer ctx.runningGroup.Done()
 
-			serviceName := path.Base(service.Path)
+			serviceName := filepath.Base(service.Path)
 			svcConfig := svcutil.ServiceConfig{}
-			svcConfig.Path = pathutils.FindLastFile(service.Path)
+			svcConfig.Path = resolveExecPath(pathutils.FindLastFile(service.Path), exeFolder())
 			svcConfig.Args = service.Args
 			svcConfig.GracefulShutDown = time.Duration(service.GracefulShutdownTimeoutSecs) * time.Second
 			svcConfig.StartupDelay = time.Duration(service.StartupDelaySecs) * time.Second
@@ -556,7 +555,7 @@ func startServices(ctx *context) {
 
 func createTaskConfig(ctx *context, task config.Task) svcutil.TaskConfig {
 	taskConfig := svcutil.TaskConfig{}
-	taskConfig.Path = pathutils.FindLastFile(task.Path)
+	taskConfig.Path = resolveExecPath(pathutils.FindLastFile(task.Path), exeFolder())
 	taskConfig.Args = task.Args
 	taskConfig.ExecTimeout = time.Duration(task.TimeoutSecs) * time.Second
 	taskConfig.StartupDelay = time.Duration(task.StartupDelaySecs) * time.Second
@@ -574,7 +573,7 @@ func setupScheduledTasks(ctx *context) {
 		runTask := func() {
 			ctx.runningGroup.Add(1)
 			defer ctx.runningGroup.Done()
-			taskName := path.Base(taskConfig.Path)
+			taskName := filepath.Base(taskConfig.Path)
 			ctx.logger.Printf("Running schedule task '%s'", taskName)
 			if exitCode, err := svcutil.ExecuteTask(ctx.terminate, taskConfig); err != nil {
 				ctx.errorLogger.Printf("ERROR: Scheduled task '%s' reported: %v", taskName, err)
