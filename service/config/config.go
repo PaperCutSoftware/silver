@@ -23,10 +23,9 @@ import (
 
 const stopFileName = ".stop"
 const ReloadFileName = ".reload"
-const userDataVar = "${UserData}"
 
-// UserDataVar is the ${UserData} token, for callers that keep it unresolved.
-const UserDataVar = userDataVar
+// UserDataRootVar is the ${UserDataRoot} token, for callers that keep it unresolved.
+const UserDataRootVar = "${UserDataRoot}"
 
 type Config struct {
 	ServiceDescription ServiceDescription
@@ -107,8 +106,8 @@ type Command struct {
 type ReplacementVars struct {
 	ServiceName string
 	ServiceRoot string
-	// UserData resolves ${UserData}. It's only called if a conf uses ${UserData}; nil means unavailable.
-	UserData func() (string, error)
+	// UserDataRoot resolves ${UserDataRoot}. It's only called if a conf uses ${UserDataRoot}; nil means unavailable.
+	UserDataRoot func() (string, error)
 }
 
 // LoadConfig parses config.
@@ -163,9 +162,9 @@ func MergeIncludes(conf Config, patterns []string, vars ReplacementVars) (merged
 // LoadConfigNoReplacements parse config similar to LoadConfig but retains any variables found without replacing them.
 func LoadConfigNoReplacements(filePath string) (*Config, error) {
 	conf, err := LoadConfig(filePath, ReplacementVars{
-		ServiceName: "${ServiceName}",
-		ServiceRoot: "${ServiceRoot}",
-		UserData:    func() (string, error) { return userDataVar, nil },
+		ServiceName:  "${ServiceName}",
+		ServiceRoot:  "${ServiceRoot}",
+		UserDataRoot: func() (string, error) { return UserDataRootVar, nil },
 	})
 	return conf, err
 }
@@ -192,12 +191,12 @@ func load(path string, vars ReplacementVars) (conf *Config, err error) {
 		"${ServiceName}": jsonEscapeString(vars.ServiceName),
 		"${ServiceRoot}": jsonEscapeString(vars.ServiceRoot),
 	}
-	if strings.Contains(string(s), userDataVar) {
-		userData, err := resolveUserData(vars)
+	if strings.Contains(string(s), UserDataRootVar) {
+		userDataRoot, err := resolveUserDataRoot(vars)
 		if err != nil {
-			return nil, fmt.Errorf("%s is used in %s but the user data directory could not be resolved: %w", userDataVar, path, err)
+			return nil, fmt.Errorf("%s is used in %s but the user data root could not be resolved: %w", UserDataRootVar, path, err)
 		}
-		replacements[userDataVar] = jsonEscapeString(userData)
+		replacements[UserDataRootVar] = jsonEscapeString(userDataRoot)
 	}
 	s = []byte(replaceVars(string(s), replacements))
 
@@ -263,23 +262,22 @@ func (conf *Config) applyDefaults() {
 	}
 }
 
-func replaceVars(in string, replacements map[string]string) (out string) {
-	out = in
+func replaceVars(in string, replacements map[string]string) string {
+	pairs := make([]string, 0, 2*len(replacements)) // only run a single substitution pass
 	for key, value := range replacements {
-		out = strings.ReplaceAll(out, key, value)
+		pairs = append(pairs, key, value)
 	}
-	return out
+	return strings.NewReplacer(pairs...).Replace(in)
 }
 
-func resolveUserData(vars ReplacementVars) (string, error) {
-	if vars.UserData == nil {
-		return "", errors.New("no user data directory resolver configured")
+func resolveUserDataRoot(vars ReplacementVars) (string, error) {
+	if vars.UserDataRoot == nil {
+		return "", errors.New("no user data root resolver configured")
 	}
-	return vars.UserData()
+	return vars.UserDataRoot()
 }
 
-func jsonEscapeString(in string) (out string) {
-	// FIXME: We should be a bit smarter
-	r := strings.NewReplacer("\\", "\\\\", "\"", "\\\"")
-	return r.Replace(in)
+func jsonEscapeString(in string) string {
+	quoted, _ := json.Marshal(in)
+	return string(quoted[1 : len(quoted)-1])
 }

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/papercutsoftware/silver/service/config"
 )
@@ -300,30 +301,30 @@ func TestLoadConfig_IncompleteConfig_ShouldError(t *testing.T) {
 	}
 }
 
-const userDataTestConfig = `
+const userDataRootTestConfig = `
     {
         "ServiceDescription" : {
             "DisplayName" : "My Service"
         },
         "ServiceConfig" : {
-            "LogFile" : "${UserData}/logs/${ServiceName}.log"
+            "LogFile" : "${UserDataRoot}/${ServiceName}/logs/${ServiceName}.log"
         },
         "Services" : [
             {
                 "Path" : "${ServiceRoot}/v*/my-service",
-                "Args" : ["-dataDir=${UserData}"]
+                "Args" : ["-dataDir=${UserDataRoot}/${ServiceName}"]
             }
         ]
     }`
 
-func TestLoadConfig_UserData_Replaced(t *testing.T) {
+func TestLoadConfig_UserDataRoot_Replaced(t *testing.T) {
 	// Arrange
-	file := writeTestConfig(t, userDataTestConfig)
+	file := writeTestConfig(t, userDataRootTestConfig)
 	defer os.Remove(file)
 	vars := config.ReplacementVars{
-		ServiceName: "MyServiceName",
-		ServiceRoot: `C:\Program Files\MyService`,
-		UserData:    func() (string, error) { return `C:\Users\bob\AppData\Local\MyServiceName`, nil },
+		ServiceName:  "MyServiceName",
+		ServiceRoot:  `C:\Program Files\MyService`,
+		UserDataRoot: func() (string, error) { return `C:\Users\bob\AppData\Local`, nil },
 	}
 
 	// Act
@@ -333,29 +334,29 @@ func TestLoadConfig_UserData_Replaced(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Error loading config: %v", err)
 	}
-	if want := `C:\Users\bob\AppData\Local\MyServiceName/logs/MyServiceName.log`; conf.ServiceConfig.LogFile != want {
+	if want := `C:\Users\bob\AppData\Local/MyServiceName/logs/MyServiceName.log`; conf.ServiceConfig.LogFile != want {
 		t.Errorf("LogFile = %q, want %q", conf.ServiceConfig.LogFile, want)
 	}
-	if want := `-dataDir=C:\Users\bob\AppData\Local\MyServiceName`; conf.Services[0].Args[0] != want {
+	if want := `-dataDir=C:\Users\bob\AppData\Local/MyServiceName`; conf.Services[0].Args[0] != want {
 		t.Errorf("Args[0] = %q, want %q", conf.Services[0].Args[0], want)
 	}
 }
 
-func TestLoadConfig_UserData_UsedButUnresolved_ShouldError(t *testing.T) {
+func TestLoadConfig_UserDataRoot_UsedButUnresolved_ShouldError(t *testing.T) {
 	// Arrange
-	file := writeTestConfig(t, userDataTestConfig)
+	file := writeTestConfig(t, userDataRootTestConfig)
 	defer os.Remove(file)
 
 	// Act
 	_, err := config.LoadConfig(file, config.ReplacementVars{ServiceName: "MyServiceName"})
 
 	// Assert
-	if err == nil || !strings.Contains(err.Error(), "${UserData}") {
-		t.Errorf("Expected ${UserData} error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "${UserDataRoot}") {
+		t.Errorf("Expected ${UserDataRoot} error, got %v", err)
 	}
 }
 
-func TestLoadConfig_UserData_UnusedAndUnresolved_OK(t *testing.T) {
+func TestLoadConfig_UserDataRoot_UnusedAndUnresolved_OK(t *testing.T) {
 	// Arrange
 	file := writeTestConfig(t, `{"ServiceDescription" : {"DisplayName" : "My Service"}}`)
 	defer os.Remove(file)
@@ -369,13 +370,13 @@ func TestLoadConfig_UserData_UnusedAndUnresolved_OK(t *testing.T) {
 	}
 }
 
-func TestLoadConfig_UserData_ResolverError_Reported(t *testing.T) {
+func TestLoadConfig_UserDataRoot_ResolverError_Reported(t *testing.T) {
 	// Arrange
-	file := writeTestConfig(t, userDataTestConfig)
+	file := writeTestConfig(t, userDataRootTestConfig)
 	defer os.Remove(file)
 	vars := config.ReplacementVars{
-		ServiceName: "MyServiceName",
-		UserData:    func() (string, error) { return "", errors.New("no home directory") },
+		ServiceName:  "MyServiceName",
+		UserDataRoot: func() (string, error) { return "", errors.New("no home directory") },
 	}
 
 	// Act
@@ -387,14 +388,14 @@ func TestLoadConfig_UserData_ResolverError_Reported(t *testing.T) {
 	}
 }
 
-func TestLoadConfig_UserData_Unused_ResolverNotCalled(t *testing.T) {
+func TestLoadConfig_UserDataRoot_Unused_ResolverNotCalled(t *testing.T) {
 	// Arrange
 	file := writeTestConfig(t, `{"ServiceDescription" : {"DisplayName" : "My Service"}}`)
 	defer os.Remove(file)
 	called := false
 	vars := config.ReplacementVars{
-		ServiceName: "MyServiceName",
-		UserData:    func() (string, error) { called = true; return "", errors.New("should not be called") },
+		ServiceName:  "MyServiceName",
+		UserDataRoot: func() (string, error) { called = true; return "", errors.New("should not be called") },
 	}
 
 	// Act
@@ -405,13 +406,13 @@ func TestLoadConfig_UserData_Unused_ResolverNotCalled(t *testing.T) {
 		t.Errorf("Error loading config: %v", err)
 	}
 	if called {
-		t.Error("UserData resolver called for a conf that doesn't use ${UserData}")
+		t.Error("UserDataRoot resolver called for a conf that doesn't use ${UserDataRoot}")
 	}
 }
 
-func TestLoadConfigNoReplacements_KeepsUserData(t *testing.T) {
+func TestLoadConfigNoReplacements_KeepsUserDataRoot(t *testing.T) {
 	// Arrange
-	file := writeTestConfig(t, userDataTestConfig)
+	file := writeTestConfig(t, userDataRootTestConfig)
 	defer os.Remove(file)
 
 	// Act
@@ -421,7 +422,7 @@ func TestLoadConfigNoReplacements_KeepsUserData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Error loading config: %v", err)
 	}
-	if want := "${UserData}/logs/${ServiceName}.log"; conf.ServiceConfig.LogFile != want {
+	if want := "${UserDataRoot}/${ServiceName}/logs/${ServiceName}.log"; conf.ServiceConfig.LogFile != want {
 		t.Errorf("LogFile = %q, want %q", conf.ServiceConfig.LogFile, want)
 	}
 }
@@ -434,7 +435,7 @@ func TestMergeIncludes(t *testing.T) {
 		name         string
 		files        map[string]string
 		patterns     []string // relative to the temp dir
-		userData     func() (string, error)
+		userDataRoot func() (string, error)
 		wantServices []string
 		wantSkipped  []string // paths named by the skipped errors, relative to the temp dir
 	}{
@@ -445,10 +446,10 @@ func TestMergeIncludes(t *testing.T) {
 			wantServices: []string{"a", "b", "c"},
 		},
 		{
-			name:         "UserData replaced in include",
-			files:        map[string]string{"a.conf": `{"Services": [{"Path": "${UserData}/a"}]}`},
+			name:         "UserDataRoot replaced in include",
+			files:        map[string]string{"a.conf": `{"Services": [{"Path": "${UserDataRoot}/a"}]}`},
 			patterns:     []string{"a.conf"},
-			userData:     func() (string, error) { return "/data", nil },
+			userDataRoot: func() (string, error) { return "/data", nil },
 			wantServices: []string{"/data/a"},
 		},
 		{
@@ -487,13 +488,13 @@ func TestMergeIncludes(t *testing.T) {
 			wantSkipped:  []string{"["},
 		},
 		{
-			name: "UserData unresolvable",
+			name: "UserDataRoot unresolvable",
 			files: map[string]string{
 				"a.conf": include("a"),
-				"b.conf": `{"Services": [{"Path": "${UserData}/b"}], "EnvironmentVars": {"b": "set"}}`,
+				"b.conf": `{"Services": [{"Path": "${UserDataRoot}/b"}], "EnvironmentVars": {"b": "set"}}`,
 			},
 			patterns:     []string{"a.conf", "b.conf"},
-			userData:     func() (string, error) { return "", errors.New("no home") },
+			userDataRoot: func() (string, error) { return "", errors.New("no home") },
 			wantServices: []string{"a"},
 			wantSkipped:  []string{"b.conf"},
 		},
@@ -522,7 +523,7 @@ func TestMergeIncludes(t *testing.T) {
 				EnvironmentVars: map[string]string{"base": "set"},
 			}
 
-			merged, skipped := config.MergeIncludes(base, patterns, config.ReplacementVars{UserData: tc.userData})
+			merged, skipped := config.MergeIncludes(base, patterns, config.ReplacementVars{UserDataRoot: tc.userDataRoot})
 
 			var gotServices []string
 			for _, s := range merged.Services {
@@ -564,4 +565,40 @@ func writeTestConfig(t *testing.T, config string) string {
 		t.Fatalf("Unable to write test config: %v", err)
 	}
 	return tmpFile.Name()
+}
+
+func FuzzLoadConfig_SubstitutionRoundTrip(f *testing.F) {
+	f.Add("svc", `C:\Program Files\MyService`, `C:\Users\bob\AppData\Local\`)
+	f.Add("svc", "/opt/my service", "/home/a/${ServiceName}")
+	f.Add("${ServiceRoot}", "${UserDataRoot}", "${ServiceName}")
+	f.Add(`quote"name`, "back\\slash", "ctrl\x00\n\t\x1f")
+	f.Add("<&>", "\u2028", "")
+	f.Fuzz(func(t *testing.T, name, root, userDataRoot string) {
+		if !utf8.ValidString(name) || !utf8.ValidString(root) || !utf8.ValidString(userDataRoot) {
+			t.Skip()
+		}
+		file := filepath.Join(t.TempDir(), "test.conf")
+		conf := `{
+			"ServiceDescription": {"DisplayName": "My Service"},
+			"Services": [{"Path": "${ServiceName}", "Args": ["${ServiceRoot}", "${UserDataRoot}"]}]
+		}`
+		if err := os.WriteFile(file, []byte(conf), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+
+		got, err := config.LoadConfig(file, config.ReplacementVars{
+			ServiceName:  name,
+			ServiceRoot:  root,
+			UserDataRoot: func() (string, error) { return userDataRoot, nil },
+		})
+
+		if err != nil {
+			t.Fatalf("LoadConfig(%q, %q, %q): %v", name, root, userDataRoot, err)
+		}
+		svc := got.Services[0]
+		if svc.Path != name || svc.Args[0] != root || svc.Args[1] != userDataRoot {
+			t.Errorf("got (%q, %q, %q), want (%q, %q, %q)",
+				svc.Path, svc.Args[0], svc.Args[1], name, root, userDataRoot)
+		}
+	})
 }

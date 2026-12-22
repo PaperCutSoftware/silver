@@ -196,11 +196,12 @@ func (rf *rollingFile) roll() error {
 }
 
 // openLogFile creates the log's missing parent dirs with dirPerm; existing dirs are left as they are.
+// New log files are given dirPerm sans execute.
 func openLogFile(name string, owner string, dirPerm os.FileMode) (f *os.File, err error) {
 	if err = os.MkdirAll(filepath.Dir(name), dirPerm); err != nil {
 		return
 	}
-	f, err = os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	f, err = os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_APPEND, dirPerm&^0o111)
 	if err != nil {
 		return
 	}
@@ -219,7 +220,7 @@ func NewFileLoggerWithMaxSize(file string, owner string, maxSize int64, maxBacku
 }
 
 // NewFileLoggerWithDirPerm implements a rolling logger with a set size, creating missing
-// parent dirs of file with dirPerm
+// parent dirs of file with dirPerm. New log files get dirPerm sans execute.
 func NewFileLoggerWithDirPerm(file string, owner string, maxSize int64, maxBackupFiles int, timeformat string, dirPerm os.FileMode) (logger *log.Logger) {
 	rf, err := newRollingFile(file, owner, maxSize, maxBackupFiles, dirPerm)
 	// This trick ensures that the flusher goroutine does not keep

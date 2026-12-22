@@ -78,9 +78,10 @@ The configuration file is the heart of Silver. Here is a comprehensive example w
 
     // Global settings for the Silver service wrapper itself.
     "ServiceConfig": {
-        // Log file for Silver's own output, AND your Services.
-        // Missing parent directories are created. For a "user"/"allusers" service, which
-        // can't write to an admin-owned install dir, use "${UserData}/logs/${ServiceName}.log".
+        // Log file for Silver's own output and your Services.
+        // Missing parent directories are created at startup. A "user" or "allusers"
+        // service usually cannot write to an admin-owned install directory, so point
+        // LogFile into ${UserDataRoot}, e.g. "${UserDataRoot}/${ServiceName}/logs/${ServiceName}.log".
         "LogFile": "${ServiceRoot}/${ServiceName}.log",
         "LogFileMaxSizeMb": 50,
         "LogFileMaxBackupFiles": 5,
@@ -196,13 +197,13 @@ The configuration file is the heart of Silver. Here is a comprehensive example w
 
 ### **Configuration Details**
 
-* **Variable Substitution**: `${ServiceName}` and `${ServiceRoot}` are automatically replaced with the service's name and its root directory.  `${UserData}` is replaced with the data directory of the user Silver is running as, for per-user state of `"user"`/`"allusers"` services (e.g. `"Args": ["-dataDir=${UserData}"]`):
-  * Windows: `%LOCALAPPDATA%\<ServiceName>` (falls back to `%APPDATA%`)
-  * macOS: `~/Library/Application Support/<ServiceName>`
-  * Linux: `$XDG_DATA_HOME/<ServiceName>`, or `~/.local/share/<ServiceName>` if `XDG_DATA_HOME` is unset or not absolute
+* **Variable Substitution**: `${ServiceName}` and `${ServiceRoot}` are automatically replaced with the service's name and its root directory.  `${UserDataRoot}` is replaced with the root data directory of the user Silver is running as, for per-user state of `"user"`/`"allusers"` services (e.g. `"Args": ["-dataDir=${UserDataRoot}/MyService"]`):
+  * Windows: `%LOCALAPPDATA%` (falls back to `%APPDATA%`)
+  * macOS: `~/Library/Application Support`
+  * Linux: `$XDG_DATA_HOME`, or `~/.local/share/` if `XDG_DATA_HOME` is unset or not absolute
 
-  The home directory comes from the running user's account, not `$HOME`. Variables are substituted in the main config and in `Include` files. `${UserData}` is resolved only when running the service (`run`) or a `command`. A config that uses it then fails to load if the directory can't be resolved; configs that don't use it are unaffected. Control actions (`install`, `uninstall`, `start`, `stop`, `startallusers`, `stopallusers`, `validate`) leave `${UserData}` unresolved, as they often run as root, SYSTEM or an installer account with no user data directory. The updater leaves it unresolved too.  
-* **Log File**: Missing parent directories of `LogFile` are created at startup: `0700` (owner only) for `"user"`/`"allusers"` services, `0755` otherwise. Existing directories are not changed. Silver does not create `${UserData}` itself, so a service given `-dataDir=${UserData}` without a `LogFile` inside it should create the directory (owner only).  
+  The home directory comes from the running user's account, not `$HOME`. Variables are substituted in the main config and in `Include` files. `${UserDataRoot}` is resolved only when running the service (`run`) or a `command`. A config that uses it then fails to load if the directory can't be resolved; configs that don't use it are unaffected. Control actions (`install`, `uninstall`, `start`, `stop`, `startallusers`, `stopallusers`, `validate`) leave `${UserDataRoot}` unresolved, as they often run as root, SYSTEM or an installer account with no user data directory. 
+* **Log File**: Missing parent directories of `LogFile` are created at startup: `0700` (owner only) for `"user"`/`"allusers"` services, `0755` otherwise. New log files are created `0600` (owner only) for `"user"`/`"allusers"` services, `0644` otherwise. Existing directories and files are not changed. 
 * **Paths**: All relative paths are based at the service root.  
 * **File Globbing**:  If a path contains a glob pattern (e.g. \*) and matches multiple files, the lexical highest file match is always used.  This powerful mechanism can be used to support version selection (See A *Robust Upgrade Strategy*)  
 * **Cron Syntax:** Scheduled tasks use a standard 6-field cron syntax (including seconds), which provides fine-grained scheduling control.  

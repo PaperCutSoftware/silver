@@ -15,30 +15,31 @@ import (
 )
 
 // user.Current() is cached per process, so ignoring $HOME under sudo is checked manually, not here.
-func TestUserDataDir(t *testing.T) {
+func TestUserDataRoot(t *testing.T) {
 	u, err := user.Current()
 	if err != nil {
 		t.Fatalf("user.Current: %v", err)
 	}
-	homeDefault := filepath.Join(u.HomeDir, ".local", "share", "MyServiceName")
+	homeDefault := filepath.Join(u.HomeDir, ".local", "share")
 	tests := []struct {
 		name, xdgDataHome, want string
 	}{
 		{"default", "", homeDefault},
-		{"XDG_DATA_HOME", "/tmp/xdg-data", "/tmp/xdg-data/MyServiceName"},
+		{"XDG_DATA_HOME", "/tmp/xdg-data", "/tmp/xdg-data"},
+		{"trailing separator cleaned", "/tmp/xdg-data/", "/tmp/xdg-data"},
 		{"relative XDG_DATA_HOME ignored", "relative/dir", homeDefault},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("XDG_DATA_HOME", tt.xdgDataHome)
 
-			got, err := config.UserDataDir("MyServiceName")
+			got, err := config.UserDataRoot()
 
 			if err != nil {
-				t.Fatalf("UserDataDir: %v", err)
+				t.Fatalf("UserDataRoot: %v", err)
 			}
 			if got != tt.want {
-				t.Errorf("UserDataDir = %q, want %q", got, tt.want)
+				t.Errorf("UserDataRoot = %q, want %q", got, tt.want)
 			}
 		})
 	}
