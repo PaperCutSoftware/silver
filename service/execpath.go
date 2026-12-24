@@ -32,10 +32,16 @@ func resolveExecPathForOS(p, installDir, goos string) string {
 	return p
 }
 
-// windowsCandidates mirrors os/exec's findExecutable on Windows: skip extensionless
-// names so a non-runnable file in installDir cannot block a %PATH% lookup.
+// windowsCandidates mirrors os/exec's findExecutable on Windows: when exts is
+// non-empty, skip extensionless names so a non-runnable file in installDir
+// cannot block a %PATH% lookup.
 func windowsCandidates(installDir, p string, exts []string) []string {
 	base := filepath.Join(installDir, p)
+	// Match os/exec/lp_windows.go findExecutable: when PATHEXT yields no extensions
+	// (e.g. PATHEXT=";"), check only the exact filename with no extension search.
+	if len(exts) == 0 {
+		return []string{base}
+	}
 	var candidates []string
 	if filepath.Ext(p) != "" {
 		candidates = append(candidates, base)
@@ -49,6 +55,9 @@ func windowsCandidates(installDir, p string, exts []string) []string {
 
 // windowsPathExts parses PATHEXT the same way as os/exec/lp_windows.go.
 func windowsPathExts(pathExtEnv string) []string {
+	if pathExtEnv == "" {
+		return []string{".com", ".exe", ".bat", ".cmd"}
+	}
 	var exts []string
 	for _, e := range strings.Split(strings.ToLower(pathExtEnv), ";") {
 		if e == "" {
@@ -58,9 +67,6 @@ func windowsPathExts(pathExtEnv string) []string {
 			e = "." + e
 		}
 		exts = append(exts, e)
-	}
-	if len(exts) == 0 {
-		return []string{".com", ".exe", ".bat", ".cmd"}
 	}
 	return exts
 }

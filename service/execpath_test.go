@@ -15,6 +15,8 @@ import (
 )
 
 func TestResolveExecPathForOS(t *testing.T) {
+	// Isolate from the host's PATHEXT (e.g. on Windows) so default extensions are always exercised.
+	t.Setenv("PATHEXT", "")
 	installDir := t.TempDir()
 
 	writeTestFile := func(name string, mode os.FileMode) {
@@ -312,6 +314,16 @@ func TestWindowsPathExts(t *testing.T) {
 			env:  "bat;EXE",
 			want: []string{".bat", ".exe"},
 		},
+		{
+			name: "semicolon only disables extension search",
+			env:  ";",
+			want: nil,
+		},
+		{
+			name: "multiple semicolons only disables extension search",
+			env:  ";;;",
+			want: nil,
+		},
 	}
 
 	for _, tt := range tests {
@@ -342,5 +354,30 @@ func TestResolveExecPathForOS_WindowsCustomPathExt(t *testing.T) {
 	want := filepath.Join(installDir, "script.cmd")
 	if got := resolveExecPathForOS("script", installDir, "windows"); got != want {
 		t.Errorf("resolveExecPathForOS(%q, %q, %q) = %q, want %q", "script", installDir, "windows", got, want)
+	}
+}
+
+func TestResolveExecPathForOS_WindowsEmptyPathExtList(t *testing.T) {
+	installDir := t.TempDir()
+	for _, name := range []string{"bare", "onlyexe.exe"} {
+		full := filepath.Join(installDir, name)
+		if err := os.WriteFile(full, []byte("stub"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", full, err)
+		}
+	}
+
+	t.Setenv("PATHEXT", ";")
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{input: "bare", want: filepath.Join(installDir, "bare")},
+		{input: "onlyexe", want: "onlyexe"},
+		{input: "onlyexe.exe", want: filepath.Join(installDir, "onlyexe.exe")},
+	}
+	for _, tt := range tests {
+		if got := resolveExecPathForOS(tt.input, installDir, "windows"); got != tt.want {
+			t.Errorf("resolveExecPathForOS(%q, %q, %q) = %q, want %q", tt.input, installDir, "windows", got, tt.want)
+		}
 	}
 }
