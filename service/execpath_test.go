@@ -15,6 +15,8 @@ import (
 )
 
 func TestResolveExecPathForOS(t *testing.T) {
+	// Isolate from the host's PATHEXT (e.g. on Windows) so default extensions are always exercised.
+	t.Setenv("PATHEXT", "")
 	installDir := t.TempDir()
 
 	writeTestFile := func(name string, mode os.FileMode) {
